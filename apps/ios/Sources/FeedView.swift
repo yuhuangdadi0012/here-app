@@ -20,9 +20,11 @@ struct FeedView: View {
 
                 content
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                FeedChannelHeader(selection: $selectedChannel, isLoading: isLoading)
+            }
             .toolbar(.hidden, for: .navigationBar)
             .task { await loadFeed() }
-            .refreshable { await loadFeed() }
         }
     }
 
@@ -49,8 +51,6 @@ struct FeedView: View {
         } else {
             ScrollView {
                 LazyVStack(spacing: 22) {
-                    feedHeader
-
                     switch selectedChannel {
                     case .recommended:
                         if posts.isEmpty {
@@ -74,39 +74,18 @@ struct FeedView: View {
                         )
                     }
                 }
+                .scrollTargetLayout()
                 .padding(.horizontal, 18)
-                .padding(.bottom, 30)
+                .padding(.top, 14)
+                .padding(.bottom, 28)
+                .id(selectedChannel)
+                .transition(.opacity.combined(with: .move(edge: .trailing)))
             }
             .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+            .refreshable { await loadFeed() }
+            .animation(.snappy(duration: 0.28), value: selectedChannel)
         }
-    }
-
-    private var feedHeader: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("HERE")
-                        .font(.caption.bold())
-                        .tracking(5)
-                        .foregroundStyle(.teal)
-                    Text("此刻，留在这里")
-                        .font(.system(size: 34, weight: .black, design: .rounded))
-                        .tracking(-1.2)
-                }
-                Spacer()
-                Image(systemName: "globe.asia.australia.fill")
-                    .font(.title2)
-                    .foregroundStyle(.teal)
-            }
-
-            Picker("内容频道", selection: $selectedChannel) {
-                ForEach(FeedChannel.allCases) { channel in
-                    Text(channel.title).tag(channel)
-                }
-            }
-            .pickerStyle(.segmented)
-        }
-        .padding(.top, 18)
     }
 
     private var feedEmptyState: some View {
@@ -153,6 +132,75 @@ private enum FeedChannel: String, CaseIterable, Identifiable {
         case .nearby: "附近"
         case .following: "关注"
         }
+    }
+}
+
+private struct FeedChannelHeader: View {
+    @Binding var selection: FeedChannel
+    let isLoading: Bool
+    @Namespace private var selectionIndicator
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                HStack {
+                    Text("HERE")
+                        .font(.caption.bold())
+                        .tracking(3.5)
+                        .foregroundStyle(.teal)
+                    Spacer()
+                    Image(systemName: "globe.asia.australia.fill")
+                        .font(.title3)
+                        .foregroundStyle(.teal)
+                        .accessibilityHidden(true)
+                }
+
+                HStack(spacing: 24) {
+                    ForEach(FeedChannel.allCases) { channel in
+                        Button {
+                            withAnimation(.snappy(duration: 0.26)) {
+                                selection = channel
+                            }
+                        } label: {
+                            VStack(spacing: 6) {
+                                Text(channel.title)
+                                    .font(.subheadline.weight(selection == channel ? .bold : .medium))
+                                    .foregroundStyle(selection == channel ? .primary : .secondary)
+
+                                ZStack {
+                                    Capsule()
+                                        .fill(.clear)
+                                    if selection == channel {
+                                        Capsule()
+                                            .fill(Color.teal)
+                                            .matchedGeometryEffect(id: "channel-indicator", in: selectionIndicator)
+                                    }
+                                }
+                                .frame(width: 22, height: 3)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selection == channel ? .isSelected : [])
+                    }
+                }
+            }
+            .frame(height: 50)
+            .padding(.horizontal, 18)
+
+            ZStack(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(height: 0.5)
+                if isLoading {
+                    Capsule()
+                        .fill(Color.teal)
+                        .frame(width: 92, height: 2)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .background(.ultraThinMaterial)
+        .animation(.easeInOut(duration: 0.2), value: isLoading)
     }
 }
 

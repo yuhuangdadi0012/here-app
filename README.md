@@ -53,7 +53,7 @@ open apps/ios/Here.xcodeproj
 
 The iOS simulator connects to the local API at `http://127.0.0.1:3001/api`. A physical iPhone must use the Mac's LAN address or a development tunnel instead.
 
-The current iOS flow supports account registration/login, Keychain session persistence, place discovery, photo publishing and a reviewed public memory feed. Public posts enter the protected moderation console before appearing in the app; private posts remain visible only to their owner. Development uploads are written to the ignored `uploads/` directory.
+The current iOS flow supports account registration/login, Keychain session persistence, place discovery, photo publishing, a reviewed public memory feed and a private life-map profile built from the user's own posts. Public posts enter the protected moderation console before appearing in the app; private posts remain visible only to their owner. Development uploads are written to the ignored `uploads/` directory.
 
 ## GitHub
 

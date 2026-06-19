@@ -55,6 +55,8 @@ struct PostSummary: Decodable, Identifiable {
     let likeCount: Int
     let commentCount: Int
     let shareCount: Int
+    let latitude: FlexibleDouble?
+    let longitude: FlexibleDouble?
     let user: PostUser
     let place: PostPlace?
     let mediaAssets: [PostMedia]
@@ -142,6 +144,12 @@ actor APIClient {
 
     func publicFeed() async throws -> [PostSummary] {
         try await request(baseURL.appendingPathComponent("posts/feed"), as: PostCollection.self).items
+    }
+
+    func myPosts(token: String) async throws -> [PostSummary] {
+        var request = URLRequest(url: baseURL.appendingPathComponent("posts/mine"))
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await self.request(request, as: PostCollection.self).items
     }
 
     nonisolated static func mediaURL(for path: String?) -> URL? {

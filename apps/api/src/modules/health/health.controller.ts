@@ -7,6 +7,7 @@ export class HealthController {
     return {
       name: 'Here API',
       status: 'ok',
+      phase: 'database-auth-foundation',
       region: 'CN',
       client: 'ios-first'
     };

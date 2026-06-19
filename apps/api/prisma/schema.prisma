@@ -1,0 +1,194 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserDefaultPrivacy {
+  private
+  friends
+  public
+}
+
+enum UserStatus {
+  active
+  banned
+  deleted
+}
+
+enum PostType {
+  photo
+  video
+  album
+}
+
+enum PostVisibility {
+  private
+  friends
+  selected_friends
+  same_place
+  public
+}
+
+enum PostStatus {
+  draft
+  pending_review
+  published
+  rejected
+  hidden
+  deleted
+}
+
+enum MediaType {
+  image
+  video
+}
+
+enum MediaStatus {
+  uploaded
+  processing
+  ready
+  failed
+  deleted
+}
+
+enum PlaceType {
+  country
+  province
+  city
+  district
+  town
+  street
+  building
+  school
+  restaurant
+  scenic_spot
+  custom
+}
+
+model User {
+  id             String             @id @default(uuid()) @db.Uuid
+  phone          String?            @unique
+  email          String?            @unique
+  passwordHash   String?            @map("password_hash")
+  nickname       String
+  avatarUrl      String?            @map("avatar_url")
+  bio            String?
+  gender         String?
+  birthday       DateTime?
+  country        String?
+  city           String?
+  defaultPrivacy UserDefaultPrivacy @default(private) @map("default_privacy")
+  status         UserStatus         @default(active)
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+  posts          Post[]
+  mediaAssets    MediaAsset[]
+  followers      Follow[]           @relation("user_followers")
+  following      Follow[]           @relation("user_following")
+
+  @@map("users")
+}
+
+model Post {
+  id           String         @id @default(uuid()) @db.Uuid
+  userId       String         @map("user_id") @db.Uuid
+  type         PostType
+  title        String?
+  description  String?
+  visibility   PostVisibility
+  placeId      String?        @map("place_id") @db.Uuid
+  latitude     Decimal?       @db.Decimal(10, 7)
+  longitude    Decimal?       @db.Decimal(10, 7)
+  geohash      String?
+  shotAt       DateTime?      @map("shot_at")
+  publishedAt  DateTime?      @map("published_at")
+  status       PostStatus     @default(draft)
+  likeCount    Int            @default(0) @map("like_count")
+  commentCount Int            @default(0) @map("comment_count")
+  shareCount   Int            @default(0) @map("share_count")
+  viewCount    Int            @default(0) @map("view_count")
+  createdAt    DateTime       @default(now()) @map("created_at")
+  updatedAt    DateTime       @updatedAt @map("updated_at")
+  user         User           @relation(fields: [userId], references: [id])
+  place        Place?         @relation(fields: [placeId], references: [id])
+  mediaAssets  MediaAsset[]
+
+  @@index([userId])
+  @@index([placeId])
+  @@index([status, visibility])
+  @@map("posts")
+}
+
+model MediaAsset {
+  id             String      @id @default(uuid()) @db.Uuid
+  postId         String      @map("post_id") @db.Uuid
+  userId         String      @map("user_id") @db.Uuid
+  mediaType      MediaType   @map("media_type")
+  originalUrl    String?     @map("original_url")
+  thumbnailUrl   String?     @map("thumbnail_url")
+  previewUrl     String?     @map("preview_url")
+  hlsUrl         String?     @map("hls_url")
+  width          Int?
+  height         Int?
+  duration       Int?
+  sizeBytes      BigInt?     @map("size_bytes")
+  codec          String?
+  fileHash       String?     @map("file_hash")
+  perceptualHash String?     @map("perceptual_hash")
+  status         MediaStatus @default(uploaded)
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+  post           Post        @relation(fields: [postId], references: [id])
+  user           User        @relation(fields: [userId], references: [id])
+
+  @@index([postId])
+  @@index([userId])
+  @@map("media_assets")
+}
+
+model Place {
+  id              String    @id @default(uuid()) @db.Uuid
+  name            String
+  type            PlaceType
+  country         String?
+  province        String?
+  city            String?
+  district        String?
+  address         String?
+  latitude        Decimal   @db.Decimal(10, 7)
+  longitude       Decimal   @db.Decimal(10, 7)
+  geohash         String
+  boundary        Unsupported("geometry")?
+  parentPlaceId   String?   @map("parent_place_id") @db.Uuid
+  isSensitive     Boolean   @default(false) @map("is_sensitive")
+  popularityScore Float     @default(0) @map("popularity_score")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+  parentPlace     Place?    @relation("place_hierarchy", fields: [parentPlaceId], references: [id])
+  childPlaces     Place[]   @relation("place_hierarchy")
+  posts           Post[]
+
+  @@index([name])
+  @@index([geohash])
+  @@index([parentPlaceId])
+  @@map("places")
+}
+
+model Follow {
+  id          String   @id @default(uuid()) @db.Uuid
+  followerId  String   @map("follower_id") @db.Uuid
+  followingId String   @map("following_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at")
+  follower    User     @relation("user_following", fields: [followerId], references: [id])
+  following   User     @relation("user_followers", fields: [followingId], references: [id])
+
+  @@unique([followerId, followingId])
+  @@index([followerId])
+  @@index([followingId])
+  @@map("follows")
+}
+

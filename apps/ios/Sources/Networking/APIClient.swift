@@ -50,6 +50,7 @@ struct PostSummary: Decodable, Identifiable {
     let description: String?
     let status: String
     let visibility: String
+    let shotAt: String?
     let publishedAt: String?
     let createdAt: String
     let likeCount: Int
@@ -57,6 +58,7 @@ struct PostSummary: Decodable, Identifiable {
     let shareCount: Int
     let latitude: FlexibleDouble?
     let longitude: FlexibleDouble?
+    let distanceMeters: Int?
     let user: PostUser
     let place: PostPlace?
     let mediaAssets: [PostMedia]
@@ -66,7 +68,7 @@ struct PostCollection: Decodable {
     let items: [PostSummary]
 }
 
-struct PostUser: Decodable {
+struct PostUser: Decodable, Identifiable {
     let id: UUID
     let nickname: String
     let avatarUrl: String?
@@ -96,6 +98,58 @@ struct ProfileStats: Decodable {
 
     static let empty = ProfileStats(followers: 0, following: 0, mutuals: 0, likes: 0, posts: 0)
 }
+
+struct SocialUser: Decodable, Identifiable {
+    let id: UUID
+    let nickname: String
+    let avatarUrl: String?
+    let bio: String?
+    let city: String?
+    let isFollowing: Bool?
+    let followsYou: Bool?
+}
+
+struct SocialUserCollection: Decodable { let items: [SocialUser] }
+struct LikeResult: Decodable { let liked: Bool; let likeCount: Int }
+struct ShareResult: Decodable { let shareCount: Int }
+
+struct CommentItem: Decodable, Identifiable {
+    let id: UUID
+    let text: String
+    let createdAt: String
+    let user: PostUser
+}
+
+struct CommentCollection: Decodable { let items: [CommentItem] }
+
+struct PublicProfile: Decodable {
+    let user: SocialUser
+    let stats: ProfileStats
+    let isFollowing: Bool
+    let posts: [PostSummary]
+}
+
+struct ConversationReference: Decodable { let id: UUID }
+
+struct MessageItem: Decodable, Identifiable {
+    let id: UUID
+    let text: String?
+    let createdAt: String
+    let sender: PostUser
+    let post: PostSummary?
+}
+
+struct MessageCollection: Decodable { let items: [MessageItem] }
+
+struct ConversationSummary: Decodable, Identifiable {
+    let id: UUID
+    let participants: [SocialUser]
+    let lastMessage: MessageItem?
+    let unreadCount: Int
+    let updatedAt: String
+}
+
+struct ConversationCollection: Decodable { let items: [ConversationSummary] }
 
 struct FlexibleDouble: Codable, Hashable {
     let value: Double
@@ -159,6 +213,20 @@ actor APIClient {
         try await request(baseURL.appendingPathComponent("posts/feed"), as: PostCollection.self).items
     }
 
+    func nearbyPosts(latitude: Double, longitude: Double, radiusKm: Double = 200) async throws -> [PostSummary] {
+        var components = URLComponents(url: baseURL.appendingPathComponent("posts/nearby"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "latitude", value: String(latitude)),
+            URLQueryItem(name: "longitude", value: String(longitude)),
+            URLQueryItem(name: "radiusKm", value: String(radiusKm))
+        ]
+        return try await request(components.url!, as: PostCollection.self).items
+    }
+
+    func followingFeed(token: String) async throws -> [PostSummary] {
+        try await authorizedRequest(path: "posts/following", token: token, as: PostCollection.self).items
+    }
+
     func myPosts(token: String) async throws -> [PostSummary] {
         var request = URLRequest(url: baseURL.appendingPathComponent("posts/mine"))
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -169,6 +237,70 @@ actor APIClient {
         var request = URLRequest(url: baseURL.appendingPathComponent("users/me/stats"))
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return try await self.request(request, as: ProfileStats.self)
+    }
+
+    func socialUsers(token: String, kind: String) async throws -> [SocialUser] {
+        try await authorizedRequest(path: "users/me/\(kind)", token: token, as: SocialUserCollection.self).items
+    }
+
+    func publicProfile(token: String, userId: UUID) async throws -> PublicProfile {
+        try await authorizedRequest(path: "users/\(userId.uuidString)/profile", token: token, as: PublicProfile.self)
+    }
+
+    func toggleFollow(token: String, userId: UUID) async throws -> Bool {
+        struct Result: Decodable { let following: Bool }
+        let result = try await authorizedRequest(path: "users/\(userId.uuidString)/follow", token: token, method: "POST", as: Result.self)
+        return result.following
+    }
+
+    func toggleLike(token: String, postId: UUID) async throws -> LikeResult {
+        try await authorizedRequest(path: "posts/\(postId.uuidString)/like", token: token, method: "POST", as: LikeResult.self)
+    }
+
+    func comments(postId: UUID) async throws -> [CommentItem] {
+        try await request(baseURL.appendingPathComponent("posts/\(postId.uuidString)/comments"), as: CommentCollection.self).items
+    }
+
+    func addComment(token: String, postId: UUID, text: String) async throws -> CommentItem {
+        try await authorizedJSONRequest(
+            path: "posts/\(postId.uuidString)/comments",
+            token: token,
+            body: ["text": text],
+            as: CommentItem.self
+        )
+    }
+
+    func registerShare(token: String, postId: UUID) async throws -> ShareResult {
+        try await authorizedRequest(path: "posts/\(postId.uuidString)/share", token: token, method: "POST", as: ShareResult.self)
+    }
+
+    func conversations(token: String) async throws -> [ConversationSummary] {
+        try await authorizedRequest(path: "messages/conversations", token: token, as: ConversationCollection.self).items
+    }
+
+    func directConversation(token: String, userId: UUID) async throws -> UUID {
+        try await authorizedRequest(
+            path: "messages/direct/\(userId.uuidString)",
+            token: token,
+            method: "POST",
+            as: ConversationReference.self
+        ).id
+    }
+
+    func messages(token: String, conversationId: UUID) async throws -> [MessageItem] {
+        try await authorizedRequest(path: "messages/conversations/\(conversationId.uuidString)", token: token, as: MessageCollection.self).items
+    }
+
+    func sendMessage(token: String, conversationId: UUID, text: String? = nil, postId: UUID? = nil) async throws -> MessageItem {
+        var body: [String: String] = [:]
+        if let text, !text.isEmpty { body["text"] = text }
+        if let postId { body["postId"] = postId.uuidString }
+        return try await authorizedJSONRequest(
+            path: "messages/conversations/\(conversationId.uuidString)",
+            token: token,
+            body: body,
+            as: MessageItem.self
+        )
     }
 
     nonisolated static func mediaURL(for path: String?) -> URL? {
@@ -184,7 +316,8 @@ actor APIClient {
         fileName: String,
         description: String,
         visibility: String,
-        placeId: UUID
+        placeId: UUID,
+        shotAt: Date
     ) async throws -> PostSummary {
         let boundary = "HereBoundary-\(UUID().uuidString)"
         var body = Data()
@@ -192,6 +325,7 @@ actor APIClient {
         body.appendFormField("placeId", value: placeId.uuidString, boundary: boundary)
         body.appendFormField("description", value: description, boundary: boundary)
         body.appendFormField("visibility", value: visibility, boundary: boundary)
+        body.appendFormField("shotAt", value: shotAt.ISO8601Format(), boundary: boundary)
         body.append("--\(boundary)\r\n")
         body.append("Content-Disposition: form-data; name=\"media\"; filename=\"\(fileName)\"\r\n")
         body.append("Content-Type: \(mimeType)\r\n\r\n")
@@ -214,11 +348,42 @@ actor APIClient {
         return try await self.request(request, as: AuthResponse.self)
     }
 
+    private func authorizedRequest<T: Decodable>(
+        path: String,
+        token: String,
+        method: String = "GET",
+        as type: T.Type
+    ) async throws -> T {
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await self.request(request, as: type)
+    }
+
+    private func authorizedJSONRequest<T: Decodable>(
+        path: String,
+        token: String,
+        body: [String: String],
+        as type: T.Type
+    ) async throws -> T {
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await self.request(request, as: type)
+    }
+
     private func request<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
-        try await request(URLRequest(url: url), as: type)
+        try await request(
+            URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData),
+            as: type
+        )
     }
 
     private func request<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+        var request = request
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else {
             throw APIError.invalidResponse

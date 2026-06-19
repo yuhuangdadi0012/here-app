@@ -6,128 +6,156 @@ struct MapPreviewView: View {
     @StateObject private var locationManager = LocationManager()
     @State private var cameraPosition: MapCameraPosition = .region(
         MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: 39.9042, longitude: 116.4074),
-            span: MKCoordinateSpan(latitudeDelta: 0.12, longitudeDelta: 0.12)
+            center: CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737),
+            span: MKCoordinateSpan(latitudeDelta: 8, longitudeDelta: 8)
         )
     )
+    @State private var posts: [PostSummary] = []
     @State private var places: [Place] = []
     @State private var searchText = ""
+    @State private var selectedPost: PostSummary?
     @State private var isLoading = false
+    @State private var usesSatellite = false
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                Map(position: $cameraPosition) {
-                    UserAnnotation()
-                    ForEach(mappablePlaces) { place in
-                        Annotation(place.name, coordinate: coordinate(for: place)) {
-                            Image(systemName: "mappin.circle.fill")
-                                .font(.title)
-                                .foregroundStyle(.white, Color(red: 0.05, green: 0.45, blue: 0.43))
-                                .shadow(radius: 4, y: 2)
-                        }
-                    }
-                }
-                .mapStyle(.standard(elevation: .realistic))
-                .ignoresSafeArea(edges: .bottom)
-
-                placePanel
+                styledMap
+                nearbyPanel
             }
-            .navigationTitle("此刻，你在这里")
+            .navigationTitle("附近现场")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: "搜索城市、地标或餐厅")
+            .searchable(text: $searchText, prompt: "搜索城市、精确地点或地址")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("定位", systemImage: "location.fill") {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        usesSatellite.toggle()
+                    } label: {
+                        Image(systemName: usesSatellite ? "map.fill" : "square.3.layers.3d")
+                    }
+                    Button {
                         locationManager.requestLocation()
+                    } label: {
+                        Image(systemName: "location.fill")
                     }
                 }
             }
-            .task {
-                await loadNearby(latitude: 39.9042, longitude: 116.4074)
-            }
+            .task { await loadNearby(latitude: 31.2304, longitude: 121.4737) }
             .task(id: searchText) {
-                guard !searchText.isEmpty else { return }
+                let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !query.isEmpty else { places = []; return }
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled else { return }
-                await search()
+                places = (try? await APIClient.shared.searchPlaces(query: query)) ?? []
+                if let first = places.first { focus(on: first) }
             }
             .onChange(of: locationManager.location) { _, location in
                 guard let coordinate = location?.coordinate else { return }
                 cameraPosition = .region(
-                    MKCoordinateRegion(
-                        center: coordinate,
-                        span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
-                    )
+                    MKCoordinateRegion(center: coordinate, span: .init(latitudeDelta: 0.18, longitudeDelta: 0.18))
                 )
                 Task { await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude) }
+            }
+            .fullScreenCover(item: $selectedPost) { post in
+                PostDetailView(post: post)
             }
         }
     }
 
-    private var placePanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
+    @ViewBuilder
+    private var styledMap: some View {
+        if usesSatellite {
+            contentMap.mapStyle(.hybrid(elevation: .realistic))
+        } else {
+            contentMap.mapStyle(.standard(elevation: .realistic))
+        }
+    }
+
+    private var contentMap: some View {
+        Map(position: $cameraPosition) {
+            UserAnnotation()
+            ForEach(posts) { post in
+                if let lat = post.latitude?.value, let lon = post.longitude?.value {
+                    Annotation(post.place?.name ?? "附近内容", coordinate: .init(latitude: lat, longitude: lon), anchor: .bottom) {
+                        Button { selectedPost = post } label: {
+                            AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                                if let image = phase.image { image.resizable().scaledToFill() }
+                                else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
+                            }
+                            .frame(width: 54, height: 64)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay { RoundedRectangle(cornerRadius: 11).stroke(.white, lineWidth: 3) }
+                            .overlay(alignment: .bottomLeading) {
+                                if post.mediaAssets.first?.mediaType == "video" {
+                                    Image(systemName: "play.fill").font(.caption).foregroundStyle(.white).padding(5)
+                                }
+                            }
+                            .shadow(radius: 5, y: 3)
+                        }
+                    }
+                }
+            }
+            ForEach(places) { place in
+                if let lat = place.latitude?.value, let lon = place.longitude?.value {
+                    Marker(place.name, coordinate: .init(latitude: lat, longitude: lon)).tint(.orange)
+                }
+            }
+        }
+        .ignoresSafeArea(edges: .bottom)
+    }
+
+    private var nearbyPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(searchText.isEmpty ? "附近的地点" : "搜索结果")
-                        .font(.title3.bold())
-                    Text("把回忆留在真实地点，而不是消失在相册里。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(searchText.isEmpty ? "附近的人正在这里" : "地点搜索结果")
+                        .font(.headline)
+                    Text("照片和视频会直接落在真实地点与拍摄时间上")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if isLoading { ProgressView() }
             }
 
             if let errorMessage {
-                ContentUnavailableView(
-                    "暂时连不上 Here",
-                    systemImage: "wifi.exclamationmark",
-                    description: Text(errorMessage)
-                )
-            } else if places.isEmpty && !isLoading {
-                ContentUnavailableView.search(text: searchText)
+                Text(errorMessage).font(.caption).foregroundStyle(.red)
+            } else if posts.isEmpty && !isLoading {
+                Text("附近暂时没有公开内容").foregroundStyle(.secondary)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    LazyHStack(spacing: 10) {
-                        ForEach(places) { place in
+                    HStack(spacing: 10) {
+                        ForEach(posts.prefix(12)) { post in
                             Button {
-                                focus(on: place)
+                                selectedPost = post
+                                focus(on: post)
                             } label: {
-                                PlaceCard(place: place)
+                                HStack(spacing: 9) {
+                                    AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                                        if let image = phase.image { image.resizable().scaledToFill() } else { Color.gray.opacity(0.2) }
+                                    }
+                                    .frame(width: 52, height: 62).clipShape(RoundedRectangle(cornerRadius: 10))
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(post.place?.name ?? "附近").font(.subheadline.bold()).lineLimit(1)
+                                        Text(post.memoryTimeText).font(.caption2).foregroundStyle(.secondary)
+                                        if let distance = post.distanceMeters {
+                                            Text(distance < 1000 ? "\(distance)米" : String(format: "%.1f公里", Double(distance) / 1000))
+                                                .font(.caption2).foregroundStyle(.teal)
+                                        }
+                                    }
+                                }
+                                .padding(8)
+                                .background(Color.white.opacity(0.74), in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
-                .frame(height: 92)
             }
         }
-        .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .padding(12)
-    }
-
-    private var mappablePlaces: [Place] {
-        places.filter { $0.latitude != nil && $0.longitude != nil }
-    }
-
-    private func coordinate(for place: Place) -> CLLocationCoordinate2D {
-        CLLocationCoordinate2D(
-            latitude: place.latitude?.value ?? 0,
-            longitude: place.longitude?.value ?? 0
-        )
-    }
-
-    private func focus(on place: Place) {
-        guard place.latitude != nil, place.longitude != nil else { return }
-        cameraPosition = .region(
-            MKCoordinateRegion(
-                center: coordinate(for: place),
-                span: MKCoordinateSpan(latitudeDelta: 0.025, longitudeDelta: 0.025)
-            )
-        )
     }
 
     @MainActor
@@ -135,45 +163,41 @@ struct MapPreviewView: View {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-
         do {
-            places = try await APIClient.shared.nearbyPlaces(latitude: latitude, longitude: longitude)
+            let nearby = try await APIClient.shared.nearbyPosts(
+                latitude: latitude,
+                longitude: longitude,
+                radiusKm: 1800
+            )
+            posts = nearby.isEmpty
+                ? try await APIClient.shared.publicFeed().filter { $0.latitude != nil && $0.longitude != nil }
+                : nearby
+            fitPosts()
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    @MainActor
-    private func search() async {
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
-
-        do {
-            places = try await APIClient.shared.searchPlaces(query: searchText)
-            if let first = mappablePlaces.first { focus(on: first) }
-        } catch {
-            errorMessage = error.localizedDescription
+    private func fitPosts() {
+        let coordinates = posts.compactMap { post -> CLLocationCoordinate2D? in
+            guard let lat = post.latitude?.value, let lon = post.longitude?.value else { return nil }
+            return .init(latitude: lat, longitude: lon)
         }
+        guard !coordinates.isEmpty else { return }
+        let lats = coordinates.map(\.latitude), lons = coordinates.map(\.longitude)
+        cameraPosition = .region(.init(
+            center: .init(latitude: ((lats.min() ?? 0) + (lats.max() ?? 0)) / 2, longitude: ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2),
+            span: .init(latitudeDelta: max(0.3, ((lats.max() ?? 0) - (lats.min() ?? 0)) * 1.4), longitudeDelta: max(0.3, ((lons.max() ?? 0) - (lons.min() ?? 0)) * 1.4))
+        ))
     }
-}
 
-private struct PlaceCard: View {
-    let place: Place
+    private func focus(on post: PostSummary) {
+        guard let lat = post.latitude?.value, let lon = post.longitude?.value else { return }
+        cameraPosition = .region(.init(center: .init(latitude: lat, longitude: lon), span: .init(latitudeDelta: 0.12, longitudeDelta: 0.12)))
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(place.name)
-                .font(.headline)
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Text(place.subtitle.isEmpty ? "中国" : place.subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-        }
-        .padding(12)
-        .frame(width: 190, height: 82, alignment: .leading)
-        .background(Color.white.opacity(0.72), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    private func focus(on place: Place) {
+        guard let lat = place.latitude?.value, let lon = place.longitude?.value else { return }
+        cameraPosition = .region(.init(center: .init(latitude: lat, longitude: lon), span: .init(latitudeDelta: 0.08, longitudeDelta: 0.08)))
     }
 }

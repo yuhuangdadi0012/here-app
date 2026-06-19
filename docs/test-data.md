@@ -18,8 +18,10 @@ All accounts use the password `HereTest123!`.
 
 - The primary account has one deterministic memory in each of China's 34 province-level regions.
 - Public and private visibility are mixed so both profile-map and feed privacy can be checked.
-- Four social accounts publish 12 additional public memories.
+- Four social accounts publish 12 additional public memories, including a real local MP4 playback sample.
 - Follow relationships produce 4 followers, 3 following accounts and 3 mutual follows for the primary account.
+- The primary account starts with likes and comments across the social posts.
+- Four direct-message conversations include text messages, unread states and shared-place posts.
 - Seed thumbnails are generated locally in `uploads/seed/`; they are synthetic QA assets, not production media.
 - IDs are deterministic and every record is upserted, so rerunning the seed does not duplicate data.
 

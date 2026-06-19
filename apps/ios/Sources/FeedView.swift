@@ -1,121 +1,200 @@
+import AVKit
+import MapKit
 import SwiftUI
 
 struct FeedView: View {
-    @State private var posts: [PostSummary] = []
+    @EnvironmentObject private var session: AppSession
+    @StateObject private var locationManager = LocationManager()
+    @State private var recommendedPosts: [PostSummary] = []
+    @State private var nearbyPosts: [PostSummary] = []
+    @State private var followingPosts: [PostSummary] = []
+    @State private var followingUsers: [SocialUser] = []
     @State private var selectedChannel = FeedChannel.recommended
+    @State private var nearbyMode = NearbyMode.map
+    @State private var followingMode = FollowingMode.feed
+    @State private var commentsPost: PostSummary?
+    @State private var profileUser: PostUser?
+    @State private var sharePost: PostSummary?
+    @State private var detailPost: PostSummary?
     @State private var isLoading = false
     @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
             ZStack {
-                Color(red: 0.95, green: 0.94, blue: 0.89)
-                    .ignoresSafeArea()
-
-                Circle()
-                    .fill(Color.teal.opacity(0.14))
-                    .frame(width: 330, height: 330)
-                    .blur(radius: 4)
-                    .offset(x: -160, y: -330)
-
-                content
+                Color.black.ignoresSafeArea()
+                channelContent
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                FeedChannelHeader(selection: $selectedChannel, isLoading: isLoading)
+                FeedChannelHeader(
+                    selection: $selectedChannel,
+                    isLoading: isLoading,
+                    accessoryIcon: accessoryIcon,
+                    accessoryLabel: accessoryLabel,
+                    accessoryAction: toggleChannelPresentation
+                )
             }
             .toolbar(.hidden, for: .navigationBar)
-            .task { await loadFeed() }
+            .task { await loadAllChannels() }
+            .onChange(of: locationManager.location) { _, location in
+                guard let coordinate = location?.coordinate else { return }
+                Task { await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude) }
+            }
+            .sheet(item: $commentsPost) { post in
+                CommentsSheet(post: post)
+                    .environmentObject(session)
+            }
+            .sheet(item: $profileUser) { user in
+                PublicProfileSheet(userId: user.id)
+                    .environmentObject(session)
+            }
+            .sheet(item: $sharePost) { post in
+                ShareToChatSheet(post: post)
+                    .environmentObject(session)
+            }
+            .fullScreenCover(item: $detailPost) { post in
+                PostDetailView(post: post)
+                    .environmentObject(session)
+            }
         }
     }
 
     @ViewBuilder
-    private var content: some View {
-        if isLoading && posts.isEmpty {
-            VStack(spacing: 16) {
-                ProgressView()
-                    .controlSize(.large)
-                Text("正在寻找留在地图上的回忆…")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        } else if let errorMessage, posts.isEmpty {
+    private var channelContent: some View {
+        if isLoading && recommendedPosts.isEmpty {
+            ProgressView("正在寻找此刻的热门地点…")
+                .tint(.white)
+                .foregroundStyle(.white)
+        } else if let errorMessage, recommendedPosts.isEmpty {
             ContentUnavailableView {
                 Label("暂时连不上 Here", systemImage: "wifi.exclamationmark")
             } description: {
                 Text(errorMessage)
             } actions: {
-                Button("重新加载") { Task { await loadFeed() } }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
+                Button("重新加载") { Task { await loadAllChannels() } }
             }
+            .foregroundStyle(.white)
         } else {
-            ScrollView {
-                LazyVStack(spacing: 22) {
-                    switch selectedChannel {
-                    case .recommended:
-                        if posts.isEmpty {
-                            feedEmptyState
-                        } else {
-                            ForEach(posts) { post in
-                                MemoryCard(post: post)
-                            }
-                        }
-                    case .nearby:
-                        channelPlaceholder(
-                            title: "附近的回忆即将抵达",
-                            message: "下一阶段会按当前位置与时间范围筛选公开内容。现在可以先到地图页发现地点。",
-                            icon: "location.circle"
-                        )
-                    case .following:
-                        channelPlaceholder(
-                            title: "从人生地图开始关注",
-                            message: "关注关系与授权内容将在社交阶段接入，这里不会用虚构数据填满页面。",
-                            icon: "person.2.circle"
-                        )
+            switch selectedChannel {
+            case .recommended:
+                immersiveFeed(posts: recommendedPosts)
+            case .nearby:
+                if nearbyMode == .map {
+                    NearbyPostMap(posts: nearbyPosts) { detailPost = $0 }
+                } else {
+                    immersiveFeed(posts: nearbyPosts)
+                }
+            case .following:
+                if followingMode == .feed {
+                    immersiveFeed(posts: followingPosts)
+                } else {
+                    FollowingUpdatesList(users: followingUsers, posts: followingPosts) { user in
+                        profileUser = PostUser(id: user.id, nickname: user.nickname, avatarUrl: user.avatarUrl)
                     }
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, 18)
-                .padding(.top, 14)
-                .padding(.bottom, 28)
-                .id(selectedChannel)
-                .transition(.opacity.combined(with: .move(edge: .trailing)))
             }
-            .scrollIndicators(.hidden)
-            .scrollTargetBehavior(.viewAligned)
-            .refreshable { await loadFeed() }
-            .animation(.snappy(duration: 0.28), value: selectedChannel)
         }
     }
 
-    private var feedEmptyState: some View {
-        ContentUnavailableView(
-            "第一段公开回忆还在路上",
-            systemImage: "photo.on.rectangle.angled",
-            description: Text("发布一张绑定地点的照片并通过审核后，它会出现在这里。")
-        )
-        .frame(minHeight: 420)
+    private func immersiveFeed(posts: [PostSummary]) -> some View {
+        Group {
+            if posts.isEmpty {
+                ContentUnavailableView(
+                    selectedChannel == .nearby ? "附近暂时没有公开内容" : "关注的人还没有更新",
+                    systemImage: selectedChannel == .nearby ? "location.slash" : "person.2.slash",
+                    description: Text("换个地点或稍后再来看看。")
+                )
+                .foregroundStyle(.white)
+            } else {
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(posts) { post in
+                            ImmersivePostView(
+                                post: post,
+                                onAvatar: { profileUser = post.user },
+                                onComments: { commentsPost = post },
+                                onShare: { sharePost = post }
+                            )
+                            .environmentObject(session)
+                            .containerRelativeFrame(.vertical)
+                            .id(post.id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.paging)
+                .refreshable { await loadAllChannels() }
+            }
+        }
     }
 
-    private func channelPlaceholder(title: String, message: String, icon: String) -> some View {
-        ContentUnavailableView(
-            title,
-            systemImage: icon,
-            description: Text(message)
-        )
-        .frame(minHeight: 420)
+    private var accessoryIcon: String? {
+        switch selectedChannel {
+        case .recommended: nil
+        case .nearby: nearbyMode == .map ? "rectangle.stack.fill" : "map.fill"
+        case .following: followingMode == .feed ? "person.2.fill" : "play.rectangle.fill"
+        }
+    }
+
+    private var accessoryLabel: String {
+        switch selectedChannel {
+        case .recommended: ""
+        case .nearby: nearbyMode == .map ? "切换内容流" : "切换附近地图"
+        case .following: followingMode == .feed ? "切换关注列表" : "切换关注内容流"
+        }
+    }
+
+    private func toggleChannelPresentation() {
+        withAnimation(.snappy) {
+            if selectedChannel == .nearby {
+                nearbyMode = nearbyMode == .map ? .feed : .map
+            } else if selectedChannel == .following {
+                followingMode = followingMode == .feed ? .list : .feed
+            }
+        }
     }
 
     @MainActor
-    private func loadFeed() async {
+    private func loadAllChannels() async {
+        guard let token = session.accessToken else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-
+        let coordinate = locationManager.location?.coordinate
+            ?? CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737)
         do {
-            posts = try await APIClient.shared.publicFeed()
+            async let recommended = APIClient.shared.publicFeed()
+            async let nearby = APIClient.shared.nearbyPosts(
+                latitude: coordinate.latitude,
+                longitude: coordinate.longitude,
+                radiusKm: 1800
+            )
+            async let following = APIClient.shared.followingFeed(token: token)
+            async let users = APIClient.shared.socialUsers(token: token, kind: "following")
+            let loaded = try await (recommended, nearby, following, users)
+            recommendedPosts = loaded.0
+            nearbyPosts = loaded.1
+            followingPosts = loaded.2
+            followingUsers = loaded.3
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadNearby(latitude: Double, longitude: Double) async {
+        let loaded = (try? await APIClient.shared.nearbyPosts(
+            latitude: latitude,
+            longitude: longitude,
+            radiusKm: 1800
+        )) ?? []
+        if loaded.isEmpty {
+            nearbyPosts = (try? await APIClient.shared.publicFeed().filter {
+                $0.latitude != nil && $0.longitude != nil
+            }) ?? nearbyPosts
+        } else {
+            nearbyPosts = loaded
         }
     }
 }
@@ -124,7 +203,6 @@ private enum FeedChannel: String, CaseIterable, Identifiable {
     case recommended
     case nearby
     case following
-
     var id: Self { self }
     var title: String {
         switch self {
@@ -135,178 +213,476 @@ private enum FeedChannel: String, CaseIterable, Identifiable {
     }
 }
 
+private enum NearbyMode { case map, feed }
+private enum FollowingMode { case feed, list }
+
 private struct FeedChannelHeader: View {
     @Binding var selection: FeedChannel
     let isLoading: Bool
+    let accessoryIcon: String?
+    let accessoryLabel: String
+    let accessoryAction: () -> Void
     @Namespace private var selectionIndicator
 
     var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                HStack {
-                    Text("HERE")
-                        .font(.caption.bold())
-                        .tracking(3.5)
-                        .foregroundStyle(.teal)
-                    Spacer()
-                    Image(systemName: "globe.asia.australia.fill")
-                        .font(.title3)
-                        .foregroundStyle(.teal)
-                        .accessibilityHidden(true)
-                }
-
-                HStack(spacing: 24) {
-                    ForEach(FeedChannel.allCases) { channel in
-                        Button {
-                            withAnimation(.snappy(duration: 0.26)) {
-                                selection = channel
-                            }
-                        } label: {
-                            VStack(spacing: 6) {
-                                Text(channel.title)
-                                    .font(.subheadline.weight(selection == channel ? .bold : .medium))
-                                    .foregroundStyle(selection == channel ? .primary : .secondary)
-
-                                ZStack {
-                                    Capsule()
-                                        .fill(.clear)
-                                    if selection == channel {
-                                        Capsule()
-                                            .fill(Color.teal)
-                                            .matchedGeometryEffect(id: "channel-indicator", in: selectionIndicator)
-                                    }
-                                }
-                                .frame(width: 22, height: 3)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selection == channel ? .isSelected : [])
+        ZStack {
+            HStack {
+                Text("HERE")
+                    .font(.caption.bold())
+                    .tracking(3.5)
+                    .foregroundStyle(.white.opacity(0.82))
+                Spacer()
+                if let accessoryIcon {
+                    Button(action: accessoryAction) {
+                        Image(systemName: accessoryIcon)
+                            .font(.title3)
+                            .frame(width: 36, height: 36)
                     }
+                    .accessibilityLabel(accessoryLabel)
                 }
             }
-            .frame(height: 50)
-            .padding(.horizontal, 18)
 
-            ZStack(alignment: .leading) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.06))
-                    .frame(height: 0.5)
-                if isLoading {
-                    Capsule()
-                        .fill(Color.teal)
-                        .frame(width: 92, height: 2)
-                        .transition(.opacity)
+            HStack(spacing: 24) {
+                ForEach(FeedChannel.allCases) { channel in
+                    Button {
+                        withAnimation(.snappy(duration: 0.24)) { selection = channel }
+                    } label: {
+                        VStack(spacing: 5) {
+                            Text(channel.title)
+                                .font(.subheadline.weight(selection == channel ? .bold : .medium))
+                            ZStack {
+                                Color.clear
+                                if selection == channel {
+                                    Capsule()
+                                        .fill(.white)
+                                        .matchedGeometryEffect(id: "feed-channel", in: selectionIndicator)
+                                }
+                            }
+                            .frame(width: 20, height: 3)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(selection == channel ? .white : .white.opacity(0.58))
                 }
             }
         }
-        .background(.ultraThinMaterial)
-        .animation(.easeInOut(duration: 0.2), value: isLoading)
+        .frame(height: 50)
+        .padding(.horizontal, 16)
+        .background(.black.opacity(0.82))
+        .overlay(alignment: .bottomLeading) {
+            if isLoading { Rectangle().fill(.white).frame(width: 70, height: 2) }
+        }
     }
 }
 
-private struct MemoryCard: View {
+struct ImmersivePostView: View {
+    @EnvironmentObject private var session: AppSession
     let post: PostSummary
+    let onAvatar: () -> Void
+    let onComments: () -> Void
+    let onShare: () -> Void
+    @State private var liked = false
+    @State private var likeCount: Int
+
+    init(post: PostSummary, onAvatar: @escaping () -> Void, onComments: @escaping () -> Void, onShare: @escaping () -> Void) {
+        self.post = post
+        self.onAvatar = onAvatar
+        self.onComments = onComments
+        self.onShare = onShare
+        _likeCount = State(initialValue: post.likeCount)
+    }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            AsyncImage(url: APIClient.mediaURL(for: post.mediaAssets.first?.originalUrl)) { phase in
-                switch phase {
-                case .empty:
-                    ZStack {
-                        Color.teal.opacity(0.12)
-                        ProgressView()
-                    }
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                case .failure:
-                    ZStack {
-                        LinearGradient(colors: [.teal.opacity(0.7), .orange.opacity(0.65)], startPoint: .top, endPoint: .bottom)
-                        Image(systemName: "photo.badge.exclamationmark")
-                            .font(.largeTitle)
-                            .foregroundStyle(.white)
-                    }
-                @unknown default:
-                    Color.gray.opacity(0.2)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 510)
+        ZStack {
+            FeedMediaView(media: post.mediaAssets.first)
             .clipped()
 
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.08), .black.opacity(0.86)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            LinearGradient(colors: [.black.opacity(0.05), .clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
 
-            VStack(alignment: .leading, spacing: 12) {
-                Spacer()
-
-                if let place = post.place {
-                    Label(place.name, systemImage: "mappin.and.ellipse")
-                        .font(.subheadline.bold())
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
-
-                Text(post.description ?? post.title ?? "一段留在这里的回忆")
-                    .font(.title2.bold())
-                    .lineLimit(3)
-
-                HStack(spacing: 10) {
-                    Circle()
-                        .fill(.white.opacity(0.2))
-                        .frame(width: 34, height: 34)
-                        .overlay {
-                            Text(String(post.user.nickname.prefix(1)))
-                                .font(.subheadline.bold())
-                        }
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(post.user.nickname)
-                            .font(.subheadline.bold())
-                        Text(post.relativeTime)
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.72))
-                    }
-
+            HStack(alignment: .bottom, spacing: 14) {
+                VStack(alignment: .leading, spacing: 9) {
                     Spacer()
-
-                    Label("\(post.likeCount)", systemImage: "heart")
-                    Label("\(post.commentCount)", systemImage: "bubble")
-                    ShareLink(item: post.shareText) {
-                        Image(systemName: "square.and.arrow.up")
+                    Button(action: onAvatar) {
+                        Text("@\(post.user.nickname)")
+                            .font(.headline)
                     }
-                    .accessibilityLabel("分享这段回忆")
+                    .buttonStyle(.plain)
+                    Text(post.description ?? post.title ?? "一段留在这里的回忆")
+                        .font(.body)
+                        .lineLimit(3)
+                    if let place = post.place {
+                        Label(place.name, systemImage: "mappin.and.ellipse")
+                            .font(.subheadline.bold())
+                    }
+                    Label(post.memoryTimeText, systemImage: "clock.arrow.circlepath")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.74))
                 }
-                .font(.subheadline)
+
+                VStack(spacing: 19) {
+                    Button(action: onAvatar) {
+                        Circle()
+                            .fill(.white.opacity(0.22))
+                            .frame(width: 48, height: 48)
+                            .overlay { Text(String(post.user.nickname.prefix(1))).font(.headline) }
+                            .overlay { Circle().stroke(.white, lineWidth: 2) }
+                    }
+                    InteractionButton(icon: liked ? "heart.fill" : "heart", value: likeCount, tint: liked ? .red : .white) {
+                        Task { await toggleLike() }
+                    }
+                    InteractionButton(icon: "bubble.right.fill", value: post.commentCount, action: onComments)
+                    InteractionButton(icon: "arrowshape.turn.up.right.fill", value: post.shareCount, action: onShare)
+                }
             }
             .foregroundStyle(.white)
-            .padding(20)
+            .padding(.horizontal, 18)
+            .padding(.bottom, 22)
         }
-        .frame(height: 510)
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .shadow(color: .black.opacity(0.14), radius: 24, y: 14)
-        .accessibilityElement(children: .contain)
+        .background(.black)
+        .clipShape(Rectangle())
+    }
+
+    @MainActor
+    private func toggleLike() async {
+        guard let token = session.accessToken else { return }
+        if let result = try? await APIClient.shared.toggleLike(token: token, postId: post.id) {
+            liked = result.liked
+            likeCount = result.likeCount
+        }
     }
 }
 
-private extension PostSummary {
-    var shareText: String {
-        let placeName = place?.name ?? "这里"
-        return "\(description ?? title ?? "一段回忆") · \(placeName) · Here"
+private struct FeedMediaView: View {
+    let media: PostMedia?
+    @State private var player: AVQueuePlayer?
+    @State private var looper: AVPlayerLooper?
+
+    var body: some View {
+        Group {
+            if media?.mediaType == "video", let url = APIClient.mediaURL(for: media?.originalUrl) {
+                VideoPlayer(player: player)
+                    .onAppear {
+                        guard player == nil else { player?.play(); return }
+                        let queue = AVQueuePlayer()
+                        looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
+                        player = queue
+                        queue.isMuted = true
+                        queue.play()
+                    }
+                    .onDisappear { player?.pause() }
+                    .overlay(alignment: .topLeading) {
+                        Label("视频", systemImage: "play.fill")
+                            .font(.caption.bold()).padding(8).background(.black.opacity(0.45), in: Capsule()).foregroundStyle(.white).padding(12)
+                    }
+            } else {
+                AsyncImage(url: media?.displayURL) { phase in
+                    if let image = phase.image { image.resizable().scaledToFill() }
+                    else { LinearGradient(colors: [.teal, .black], startPoint: .top, endPoint: .bottom).overlay { ProgressView().tint(.white) } }
+                }
+            }
+        }
+    }
+}
+
+private struct InteractionButton: View {
+    let icon: String
+    let value: Int
+    var tint: Color = .white
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.title2)
+                Text(value.compactSocialCount).font(.caption2.bold())
+            }
+            .foregroundStyle(tint)
+            .frame(width: 50)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct NearbyPostMap: View {
+    let posts: [PostSummary]
+    let onSelect: (PostSummary) -> Void
+
+    var body: some View {
+        Map(initialPosition: .region(Self.region(for: posts))) {
+            ForEach(posts) { post in
+                if let latitude = post.latitude?.value, let longitude = post.longitude?.value {
+                    Annotation(post.place?.name ?? "附近内容", coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude)) {
+                        Button { onSelect(post) } label: {
+                            AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                                if let image = phase.image { image.resizable().scaledToFill() }
+                                else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
+                            }
+                            .frame(width: 54, height: 62)
+                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .overlay { RoundedRectangle(cornerRadius: 11).stroke(.white, lineWidth: 3) }
+                            .shadow(radius: 4, y: 2)
+                        }
+                    }
+                }
+            }
+        }
+        .mapStyle(.standard(elevation: .realistic))
+        .ignoresSafeArea(edges: .bottom)
     }
 
-    var relativeTime: String {
-        let value = publishedAt ?? createdAt
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = formatter.date(from: value) else { return "刚刚" }
-        let relativeFormatter = RelativeDateTimeFormatter()
-        relativeFormatter.locale = Locale(identifier: "zh_Hans_CN")
-        return relativeFormatter.localizedString(for: date, relativeTo: Date())
+    private static func region(for posts: [PostSummary]) -> MKCoordinateRegion {
+        let coordinates = posts.compactMap { post -> CLLocationCoordinate2D? in
+            guard let lat = post.latitude?.value, let lon = post.longitude?.value else { return nil }
+            return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        }
+        guard !coordinates.isEmpty else {
+            return MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737), span: .init(latitudeDelta: 8, longitudeDelta: 8))
+        }
+        let lats = coordinates.map(\.latitude), lons = coordinates.map(\.longitude)
+        return MKCoordinateRegion(
+            center: .init(latitude: ((lats.min() ?? 0) + (lats.max() ?? 0)) / 2, longitude: ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2),
+            span: .init(latitudeDelta: max(0.2, ((lats.max() ?? 0) - (lats.min() ?? 0)) * 1.4), longitudeDelta: max(0.2, ((lons.max() ?? 0) - (lons.min() ?? 0)) * 1.4))
+        )
+    }
+}
+
+private struct FollowingUpdatesList: View {
+    let users: [SocialUser]
+    let posts: [PostSummary]
+    let onUser: (SocialUser) -> Void
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                ForEach(users) { user in
+                    let latest = posts.first { $0.user.id == user.id }
+                    Button { onUser(user) } label: {
+                        HStack(spacing: 13) {
+                            Circle().fill(.teal.gradient).frame(width: 54, height: 54)
+                                .overlay { Text(String(user.nickname.prefix(1))).font(.headline).foregroundStyle(.white) }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(user.nickname).font(.headline)
+                                Text(latest.map { "更新于 \($0.memoryTimeText)" } ?? "暂时没有新内容")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let latest {
+                                AsyncImage(url: latest.mediaAssets.first?.displayURL) { phase in
+                                    if let image = phase.image { image.resizable().scaledToFill() } else { Color.gray.opacity(0.2) }
+                                }
+                                .frame(width: 62, height: 62).clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                        }
+                        .padding(15)
+                        .background(Color.white)
+                    }
+                    .buttonStyle(.plain)
+                    Divider().padding(.leading, 82)
+                }
+            }
+        }
+        .background(Color(red: 0.96, green: 0.95, blue: 0.92))
+    }
+}
+
+private struct CommentsSheet: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    let post: PostSummary
+    @State private var comments: [CommentItem] = []
+    @State private var text = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                List(comments) { comment in
+                    HStack(alignment: .top, spacing: 10) {
+                        Circle().fill(.teal.gradient).frame(width: 36, height: 36)
+                            .overlay { Text(String(comment.user.nickname.prefix(1))).foregroundStyle(.white) }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(comment.user.nickname).font(.subheadline.bold())
+                            Text(comment.text)
+                            Text(comment.createdAt.shortMemoryDate).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                HStack {
+                    TextField("说点什么…", text: $text)
+                        .textFieldStyle(.roundedBorder)
+                    Button("发送") { Task { await send() } }
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding()
+            }
+            .navigationTitle("评论")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task { comments = (try? await APIClient.shared.comments(postId: post.id)) ?? [] }
+        }
+    }
+
+    @MainActor private func send() async {
+        guard let token = session.accessToken else { return }
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        if let comment = try? await APIClient.shared.addComment(token: token, postId: post.id, text: value) {
+            comments.append(comment)
+            text = ""
+        }
+    }
+}
+
+private struct ShareToChatSheet: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    let post: PostSummary
+    @State private var conversations: [ConversationSummary] = []
+    @State private var sentConversation: UUID?
+
+    var body: some View {
+        NavigationStack {
+            List(conversations) { conversation in
+                let person = conversation.participants.first
+                Button {
+                    Task { await send(to: conversation.id) }
+                } label: {
+                    HStack {
+                        Circle().fill(.orange.gradient).frame(width: 44, height: 44)
+                            .overlay { Text(String(person?.nickname.prefix(1) ?? "H")).foregroundStyle(.white) }
+                        Text(person?.nickname ?? "Here 好友")
+                        Spacer()
+                        Image(systemName: sentConversation == conversation.id ? "checkmark.circle.fill" : "paperplane")
+                            .foregroundStyle(.teal)
+                    }
+                }
+            }
+            .navigationTitle("分享给朋友")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task {
+                guard let token = session.accessToken else { return }
+                conversations = (try? await APIClient.shared.conversations(token: token)) ?? []
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @MainActor private func send(to conversationId: UUID) async {
+        guard let token = session.accessToken else { return }
+        if (try? await APIClient.shared.sendMessage(token: token, conversationId: conversationId, text: "分享一段地点回忆给你", postId: post.id)) != nil {
+            sentConversation = conversationId
+        }
+    }
+}
+
+struct PublicProfileSheet: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    let userId: UUID
+    @State private var profile: PublicProfile?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                if let profile {
+                    VStack(spacing: 18) {
+                        Circle().fill(.teal.gradient).frame(width: 84, height: 84)
+                            .overlay { Text(String(profile.user.nickname.prefix(1))).font(.title).foregroundStyle(.white) }
+                        Text(profile.user.nickname).font(.title2.bold())
+                        Text(profile.user.bio ?? "").foregroundStyle(.secondary)
+                        HStack {
+                            ProfileMetric(value: profile.stats.followers, label: "粉丝")
+                            ProfileMetric(value: profile.stats.following, label: "关注")
+                            ProfileMetric(value: profile.stats.likes, label: "获赞")
+                        }
+                        Button(profile.isFollowing ? "已关注" : "关注") { Task { await follow() } }
+                            .buttonStyle(.borderedProminent).tint(.teal)
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 4) {
+                            ForEach(profile.posts) { post in
+                                AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                                    if let image = phase.image { image.resizable().scaledToFill() } else { Color.gray.opacity(0.2) }
+                                }
+                                .aspectRatio(0.8, contentMode: .fit).clipped()
+                            }
+                        }
+                    }
+                    .padding()
+                } else { ProgressView().padding(60) }
+            }
+            .navigationTitle("个人主页")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task { await load() }
+        }
+    }
+
+    @MainActor private func load() async {
+        guard let token = session.accessToken else { return }
+        profile = try? await APIClient.shared.publicProfile(token: token, userId: userId)
+    }
+
+    @MainActor private func follow() async {
+        guard let token = session.accessToken else { return }
+        _ = try? await APIClient.shared.toggleFollow(token: token, userId: userId)
+        await load()
+    }
+}
+
+private struct ProfileMetric: View {
+    let value: Int
+    let label: String
+    var body: some View { VStack { Text(value.compactSocialCount).font(.headline); Text(label).font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity) }
+}
+
+struct PostDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    let post: PostSummary
+    @State private var commentsPost: PostSummary?
+    @State private var profileUser: PostUser?
+    @State private var sharePost: PostSummary?
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            ImmersivePostView(
+                post: post,
+                onAvatar: { profileUser = post.user },
+                onComments: { commentsPost = post },
+                onShare: { sharePost = post }
+            )
+            Button { dismiss() } label: { Image(systemName: "xmark").padding().background(.ultraThinMaterial, in: Circle()) }
+                .padding()
+        }
+        .background(.black)
+        .sheet(item: $commentsPost) { CommentsSheet(post: $0) }
+        .sheet(item: $profileUser) { PublicProfileSheet(userId: $0.id) }
+        .sheet(item: $sharePost) { ShareToChatSheet(post: $0) }
+    }
+}
+
+extension PostMedia {
+    var displayURL: URL? { APIClient.mediaURL(for: thumbnailUrl ?? originalUrl) }
+}
+
+extension PostSummary {
+    var memoryTimeText: String {
+        let raw = shotAt ?? publishedAt ?? createdAt
+        return raw.memoryDateText
+    }
+}
+
+private extension String {
+    var memoryDateText: String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = parser.date(from: self) else { return "此刻" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "今天 HH:mm" : "yyyy年M月d日"
+        return formatter.string(from: date)
+    }
+    var shortMemoryDate: String { memoryDateText }
+}
+
+private extension Int {
+    var compactSocialCount: String {
+        self >= 10_000 ? String(format: "%.1f万", Double(self) / 10_000).replacingOccurrences(of: ".0", with: "") : "\(self)"
     }
 }

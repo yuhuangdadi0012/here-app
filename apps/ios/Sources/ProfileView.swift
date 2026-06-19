@@ -15,6 +15,8 @@ struct ProfileView: View {
     @State private var usesSatelliteMap = false
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var selectedSocialKind: SocialKind?
+    @State private var showsSettings = false
     @FocusState private var searchFieldIsFocused: Bool
 
     private static let chinaRegion = MKCoordinateRegion(
@@ -24,14 +26,16 @@ struct ProfileView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                ProfileIdentityHeader(user: session.user, stats: stats)
+            ZStack(alignment: .top) {
                 mapSection
+                    .ignoresSafeArea()
+                ProfileIdentityHeader(user: session.user, stats: stats) { kind in
+                    selectedSocialKind = kind
+                }
+                .padding(.top, 56)
+                settingsButton
             }
-            .background(Color(red: 0.95, green: 0.94, blue: 0.89))
-            .navigationTitle("我")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { profileMenu }
+            .toolbar(.hidden, for: .navigationBar)
             .task { await loadProfile() }
             .onChange(of: locationManager.location) { _, location in
                 guard let coordinate = location?.coordinate else { return }
@@ -46,6 +50,14 @@ struct ProfileView: View {
             }
             .sheet(item: $selectedGroup) { group in
                 MemoryGroupSheet(group: group)
+            }
+            .sheet(item: $selectedSocialKind) { kind in
+                SocialListSheet(kind: kind)
+                    .environmentObject(session)
+            }
+            .sheet(isPresented: $showsSettings) {
+                SettingsView()
+                    .environmentObject(session)
             }
         }
     }
@@ -119,11 +131,12 @@ struct ProfileView: View {
 
     private var footprintBadge: some View {
         Label("\(memoryGroups.count) 个地点", systemImage: "mappin.and.ellipse")
-            .font(.caption.bold())
+        .font(.caption.bold())
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(.ultraThinMaterial, in: Capsule())
-            .padding(12)
+            .padding(.top, 220)
+            .padding(.leading, 12)
     }
 
     private var mapControls: some View {
@@ -157,7 +170,8 @@ struct ProfileView: View {
         .foregroundStyle(.primary)
         .frame(width: 48)
         .background(.ultraThinMaterial, in: Capsule())
-        .padding(12)
+        .padding(.top, 220)
+        .padding(.trailing, 12)
     }
 
     private var searchButton: some View {
@@ -236,24 +250,20 @@ struct ProfileView: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
     }
 
-    @ToolbarContentBuilder
-    private var profileMenu: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button {
-                    Task { await loadProfile() }
-                } label: {
-                    Label("刷新资料", systemImage: "arrow.clockwise")
-                }
-                Button(role: .destructive) {
-                    session.logout()
-                } label: {
-                    Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
-                }
-            } label: {
+    private var settingsButton: some View {
+        HStack {
+            Spacer()
+            Button { showsSettings = true } label: {
                 Image(systemName: "line.3.horizontal")
+                    .font(.title3)
+                    .frame(width: 46, height: 46)
+                    .background(.ultraThinMaterial, in: Circle())
             }
+            .foregroundStyle(.primary)
+            .accessibilityLabel("设置")
         }
+        .padding(.top, 0)
+        .padding(.trailing, 16)
     }
 
     private var memoryGroups: [MemoryMapGroup] {
@@ -371,13 +381,155 @@ struct ProfileView: View {
     }
 }
 
+private enum SocialKind: String, Identifiable {
+    case followers
+    case following
+    case mutuals
+    case likes
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .followers: "粉丝"
+        case .following: "关注"
+        case .mutuals: "互关"
+        case .likes: "获赞"
+        }
+    }
+}
+
+private struct SocialListSheet: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    let kind: SocialKind
+    @State private var users: [SocialUser] = []
+    @State private var selectedUser: SocialUser?
+    @State private var notice: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if kind == .likes {
+                    ContentUnavailableView(
+                        "获赞来自公开内容",
+                        systemImage: "heart.fill",
+                        description: Text("主页数字会实时汇总所有已审核公开内容收到的赞。")
+                    )
+                } else if users.isEmpty {
+                    ContentUnavailableView("暂无\(kind.title)", systemImage: "person.2")
+                } else {
+                    List(users) { user in
+                        HStack(spacing: 12) {
+                            Button { selectedUser = user } label: {
+                                Circle().fill(.teal.gradient).frame(width: 46, height: 46)
+                                    .overlay { Text(String(user.nickname.prefix(1))).foregroundStyle(.white) }
+                            }
+                            .buttonStyle(.plain)
+                            Button { selectedUser = user } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(user.nickname).font(.headline)
+                                    Text(user.bio ?? user.city ?? "Here 用户").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            Spacer()
+                            Button(user.isFollowing == true ? "已关注" : "关注") {
+                                Task { await toggle(user) }
+                            }
+                            .buttonStyle(.bordered)
+                            Button {
+                                Task { await startChat(user) }
+                            } label: { Image(systemName: "message") }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(kind.title)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task { await load() }
+            .sheet(item: $selectedUser) { user in
+                PublicProfileSheet(userId: user.id)
+                    .environmentObject(session)
+            }
+            .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+                Button("知道了") { notice = nil }
+            } message: { Text(notice ?? "") }
+        }
+    }
+
+    @MainActor private func load() async {
+        guard kind != .likes, let token = session.accessToken else { return }
+        users = (try? await APIClient.shared.socialUsers(token: token, kind: kind.rawValue)) ?? []
+    }
+
+    @MainActor private func toggle(_ user: SocialUser) async {
+        guard let token = session.accessToken else { return }
+        _ = try? await APIClient.shared.toggleFollow(token: token, userId: user.id)
+        await load()
+    }
+
+    @MainActor private func startChat(_ user: SocialUser) async {
+        guard let token = session.accessToken else { return }
+        if (try? await APIClient.shared.directConversation(token: token, userId: user.id)) != nil {
+            notice = "已和\(user.nickname)建立会话，可在消息页继续聊天。"
+        }
+    }
+}
+
+private struct SettingsView: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var privateByDefault = true
+    @State private var nearbyDiscovery = true
+    @State private var messageNotifications = true
+    @State private var memoryReminders = true
+    @State private var preciseLocationWarning = true
+    @State private var notice: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("隐私与位置") {
+                    Toggle("发布默认仅自己可见", isOn: $privateByDefault)
+                    Toggle("允许附近发现公开内容", isOn: $nearbyDiscovery)
+                    Toggle("精确地址发布前提醒", isOn: $preciseLocationWarning)
+                    Button("黑名单与屏蔽") { notice = "当前测试环境暂无被屏蔽用户。" }
+                }
+                Section("通知") {
+                    Toggle("私信与分享通知", isOn: $messageNotifications)
+                    Toggle("此刻与年度回忆提醒", isOn: $memoryReminders)
+                }
+                Section("内容与账号") {
+                    Button("内容审核记录") { notice = "公开内容会先进入审核队列，审核状态可在地点内容中查看。" }
+                    Button("导出我的数据") { notice = "数据导出任务已加入后续服务端队列。" }
+                    Button("清理本地缓存") { URLCache.shared.removeAllCachedResponses(); notice = "本地图片缓存已清理。" }
+                    Button("帮助与反馈") { notice = "测试阶段可直接在项目 Issues 中记录反馈。" }
+                    LabeledContent("版本", value: "0.1.0")
+                }
+                Section {
+                    Button("退出登录", role: .destructive) {
+                        dismiss()
+                        session.logout()
+                    }
+                }
+            }
+            .navigationTitle("设置")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+                Button("知道了") { notice = nil }
+            } message: { Text(notice ?? "") }
+        }
+    }
+}
+
 private struct ProfileIdentityHeader: View {
     let user: UserProfile?
     let stats: ProfileStats
+    let onStat: (SocialKind) -> Void
 
     var body: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 15) {
+        HStack(alignment: .top, spacing: 18) {
+            VStack(spacing: 7) {
                 Circle()
                     .fill(
                         LinearGradient(
@@ -392,47 +544,51 @@ private struct ProfileIdentityHeader: View {
                             .font(.title.bold())
                             .foregroundStyle(.white)
                     }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(user?.nickname ?? "Here 用户")
-                        .font(.title2.bold())
-                    Text("Here ID · \(user?.id.uuidString.prefix(8).lowercased() ?? "new-user")")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text(user?.bio?.isEmpty == false ? user?.bio ?? "" : "把去过的地方，慢慢留成一张地图。")
-                        .font(.subheadline)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 0)
+                Text(user?.nickname ?? "Here 用户")
+                    .font(.headline)
+                    .lineLimit(1)
             }
 
-            HStack(spacing: 0) {
-                ProfileStat(value: stats.followers, label: "粉丝")
-                ProfileStat(value: stats.following, label: "关注")
-                ProfileStat(value: stats.mutuals, label: "互关")
-                ProfileStat(value: stats.likes, label: "获赞")
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 0) {
+                    ProfileStat(value: stats.followers, label: "粉丝") { onStat(.followers) }
+                    ProfileStat(value: stats.following, label: "关注") { onStat(.following) }
+                    ProfileStat(value: stats.mutuals, label: "互关") { onStat(.mutuals) }
+                    ProfileStat(value: stats.likes, label: "获赞") { onStat(.likes) }
+                }
+                Text(user?.bio?.isEmpty == false ? user?.bio ?? "" : "把去过的地方，慢慢留成一张地图。")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                Text("Here ID · \(user?.id.uuidString.prefix(8).lowercased() ?? "new-user")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 18)
         .padding(.top, 8)
-        .padding(.bottom, 14)
-        .background(Color(red: 0.95, green: 0.94, blue: 0.89))
+        .padding(.bottom, 12)
+        .foregroundStyle(.primary)
+        .shadow(color: .white.opacity(0.95), radius: 3)
     }
 }
 
 private struct ProfileStat: View {
     let value: Int
     let label: String
+    let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 2) {
-            Text(value.compactCount)
-                .font(.headline)
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Text(value.compactCount)
+                    .font(.headline)
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity)
+        .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
     }
 }
@@ -611,12 +767,6 @@ private struct MemoryGroupSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-    }
-}
-
-private extension PostMedia {
-    var displayURL: URL? {
-        APIClient.mediaURL(for: thumbnailUrl ?? originalUrl)
     }
 }
 

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { UpdateMeDto } from './dto/update-me.dto';
@@ -18,6 +18,36 @@ export class UsersController {
   @UseGuards(JwtAuthGuard)
   getMyStats(@CurrentUser() user: SafeUser) {
     return this.usersService.profileStats(user.id);
+  }
+
+  @Get('me/followers')
+  @UseGuards(JwtAuthGuard)
+  followers(@CurrentUser() user: SafeUser) {
+    return this.usersService.socialList(user.id, 'followers');
+  }
+
+  @Get('me/following')
+  @UseGuards(JwtAuthGuard)
+  following(@CurrentUser() user: SafeUser) {
+    return this.usersService.socialList(user.id, 'following');
+  }
+
+  @Get('me/mutuals')
+  @UseGuards(JwtAuthGuard)
+  mutuals(@CurrentUser() user: SafeUser) {
+    return this.usersService.socialList(user.id, 'mutuals');
+  }
+
+  @Get(':id/profile')
+  @UseGuards(JwtAuthGuard)
+  profile(@CurrentUser() user: SafeUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.usersService.publicProfile(user.id, id);
+  }
+
+  @Post(':id/follow')
+  @UseGuards(JwtAuthGuard)
+  follow(@CurrentUser() user: SafeUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.usersService.toggleFollow(user.id, id);
   }
 
   @Patch('me')

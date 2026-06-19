@@ -53,9 +53,11 @@ open apps/ios/Here.xcodeproj
 
 The iOS simulator connects to the local API at `http://127.0.0.1:3001/api`. A physical iPhone must use the Mac's LAN address or a development tunnel instead.
 
-The current iOS flow supports account registration/login, Keychain session persistence, place discovery, photo publishing, a reviewed public memory feed and a private life-map profile built from the user's own posts. Public posts enter the protected moderation console before appearing in the app; private posts remain visible only to their owner. Development uploads are written to the ignored `uploads/` directory.
+The iOS app now supports account registration/login, Keychain session persistence, full-screen recommendation browsing, nearby map/feed switching, following feed/list switching, likes, comments, post sharing, direct messages, precise-place photo publishing with a memory date, and a transparent profile overlay on the user's interactive world map. Followers, following, mutuals and public profiles are navigable instead of placeholder controls.
 
-Local QA accounts and the deterministic 34-region footprint dataset are documented in `docs/test-data.md`.
+Public posts enter the protected moderation console before appearing in the app; private posts remain visible only to their owner. Development uploads are written to the ignored `uploads/` directory.
+
+Local QA accounts, conversations and the deterministic 34-region footprint dataset are documented in `docs/test-data.md`.
 
 ## GitHub
 

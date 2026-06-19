@@ -82,13 +82,131 @@ export class PostsService {
   }
 
   async publicFeed() {
-    const items = await this.prisma.post.findMany({
+    const candidates = await this.prisma.post.findMany({
       where: { status: PostStatus.published, visibility: PostVisibility.public },
       orderBy: { publishedAt: 'desc' },
-      take: 50,
+      take: 150,
+      include: postInclude
+    });
+    const now = Date.now();
+    const items = candidates
+      .sort((left, right) => this.recommendationScore(right, now) - this.recommendationScore(left, now))
+      .slice(0, 60);
+    return { items };
+  }
+
+  async nearby(latitude: number, longitude: number, radiusKm: number) {
+    const candidates = await this.prisma.post.findMany({
+      where: {
+        status: PostStatus.published,
+        visibility: PostVisibility.public,
+        latitude: { not: null },
+        longitude: { not: null }
+      },
+      orderBy: { publishedAt: 'desc' },
+      take: 300,
+      include: postInclude
+    });
+    const items = candidates
+      .map((post) => ({
+        ...post,
+        distanceMeters: Math.round(this.distanceKm(
+          latitude,
+          longitude,
+          Number(post.latitude),
+          Number(post.longitude)
+        ) * 1000)
+      }))
+      .filter(({ distanceMeters }) => distanceMeters <= radiusKm * 1000)
+      .sort((left, right) => left.distanceMeters - right.distanceMeters)
+      .slice(0, 100);
+    return { items };
+  }
+
+  async followingFeed(userId: string) {
+    const follows = await this.prisma.follow.findMany({
+      where: { followerId: userId },
+      select: { followingId: true }
+    });
+    const items = await this.prisma.post.findMany({
+      where: {
+        userId: { in: follows.map(({ followingId }) => followingId) },
+        status: PostStatus.published,
+        visibility: PostVisibility.public
+      },
+      orderBy: { publishedAt: 'desc' },
+      take: 100,
       include: postInclude
     });
     return { items };
+  }
+
+  async toggleLike(userId: string, postId: string) {
+    const post = await this.prisma.post.findFirst({
+      where: { id: postId, status: PostStatus.published, visibility: PostVisibility.public }
+    });
+    if (!post) throw new NotFoundException('Public post not found');
+
+    return this.prisma.$transaction(async (transaction) => {
+      const existing = await transaction.postLike.findUnique({
+        where: { userId_postId: { userId, postId } }
+      });
+      if (existing) {
+        await transaction.postLike.delete({ where: { id: existing.id } });
+        const updated = await transaction.post.update({
+          where: { id: postId },
+          data: { likeCount: Math.max(0, post.likeCount - 1) }
+        });
+        return { liked: false, likeCount: updated.likeCount };
+      }
+
+      await transaction.postLike.create({ data: { userId, postId } });
+      const updated = await transaction.post.update({
+        where: { id: postId },
+        data: { likeCount: { increment: 1 } }
+      });
+      return { liked: true, likeCount: updated.likeCount };
+    });
+  }
+
+  async comments(postId: string) {
+    const items = await this.prisma.comment.findMany({
+      where: { postId },
+      orderBy: { createdAt: 'asc' },
+      take: 200,
+      include: { user: { select: { id: true, nickname: true, avatarUrl: true } } }
+    });
+    return { items };
+  }
+
+  async addComment(userId: string, postId: string, text: string) {
+    const post = await this.prisma.post.findFirst({
+      where: { id: postId, status: PostStatus.published, visibility: PostVisibility.public }
+    });
+    if (!post) throw new NotFoundException('Public post not found');
+    return this.prisma.$transaction(async (transaction) => {
+      const comment = await transaction.comment.create({
+        data: { userId, postId, text: text.trim() },
+        include: { user: { select: { id: true, nickname: true, avatarUrl: true } } }
+      });
+      await transaction.post.update({
+        where: { id: postId },
+        data: { commentCount: { increment: 1 } }
+      });
+      return comment;
+    });
+  }
+
+  async registerShare(postId: string) {
+    const post = await this.prisma.post.findFirst({
+      where: { id: postId, status: PostStatus.published, visibility: PostVisibility.public }
+    });
+    if (!post) throw new NotFoundException('Public post not found');
+    const updated = await this.prisma.post.update({
+      where: { id: postId },
+      data: { shareCount: { increment: 1 } }
+    });
+    return { shareCount: updated.shareCount };
   }
 
   async pendingReview() {
@@ -120,5 +238,20 @@ export class PostsService {
     const originalExtension = extname(file.originalname).toLowerCase();
     if (/^\.(jpe?g|png|heic|heif|webp)$/.test(originalExtension)) return originalExtension;
     return file.mimetype === 'image/png' ? '.png' : '.jpg';
+  }
+
+  private recommendationScore(post: { likeCount: number; commentCount: number; shareCount: number; publishedAt: Date | null }, now: number) {
+    const ageHours = Math.max(0, now - (post.publishedAt?.getTime() ?? now)) / 3_600_000;
+    return post.likeCount * 2 + post.commentCount * 3 + post.shareCount * 4 - ageHours * 0.18;
+  }
+
+  private distanceKm(fromLatitude: number, fromLongitude: number, toLatitude: number, toLongitude: number) {
+    const radians = (degrees: number) => degrees * Math.PI / 180;
+    const latitudeDelta = radians(toLatitude - fromLatitude);
+    const longitudeDelta = radians(toLongitude - fromLongitude);
+    const a = Math.sin(latitudeDelta / 2) ** 2
+      + Math.cos(radians(fromLatitude)) * Math.cos(radians(toLatitude))
+      * Math.sin(longitudeDelta / 2) ** 2;
+    return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 }

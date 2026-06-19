@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthModule } from './auth/auth.module';
 import { HealthController } from './health/health.controller';
+import { MessagesModule } from './messages/messages.module';
 import { PlacesModule } from './places/places.module';
 import { PostsModule } from './posts/posts.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -18,7 +19,8 @@ import { UsersModule } from './users/users.module';
     AuthModule,
     UsersModule,
     PlacesModule,
-    PostsModule
+    PostsModule,
+    MessagesModule
   ],
   controllers: [HealthController]
 })

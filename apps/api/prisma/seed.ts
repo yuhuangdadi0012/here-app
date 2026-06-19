@@ -8,6 +8,8 @@ import {
   PrismaClient
 } from '@prisma/client';
 import { hash } from 'bcrypt';
+import { execFileSync } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -269,7 +271,7 @@ async function seedProvincePosts(currentUserId: string) {
   }
 }
 
-async function seedSocialPosts(socialUserIds: string[]) {
+async function seedSocialPosts(socialUserIds: string[], hasVideo: boolean) {
   let sequence = 1;
   for (const [userIndex, userId] of socialUserIds.entries()) {
     for (let itemIndex = 0; itemIndex < 3; itemIndex += 1) {
@@ -282,11 +284,12 @@ async function seedSocialPosts(socialUserIds: string[]) {
       const image = createTravelPoster(placeIndex);
       await writeFile(resolve(uploadDirectory, fileName), image);
 
+      const isVideo = hasVideo && sequence === 1;
       await prisma.post.upsert({
         where: { id: postId },
         update: {
           userId,
-          type: PostType.photo,
+          type: isVideo ? PostType.video : PostType.photo,
           title: `朋友的${place.city}现场`,
           description: `从${place.city}分享给朋友的一刻。`,
           visibility: PostVisibility.public,
@@ -305,7 +308,7 @@ async function seedSocialPosts(socialUserIds: string[]) {
         create: {
           id: postId,
           userId,
-          type: PostType.photo,
+          type: isVideo ? PostType.video : PostType.photo,
           title: `朋友的${place.city}现场`,
           description: `从${place.city}分享给朋友的一刻。`,
           visibility: PostVisibility.public,
@@ -328,26 +331,121 @@ async function seedSocialPosts(socialUserIds: string[]) {
         update: {
           postId,
           userId,
-          mediaType: MediaType.image,
-          originalUrl: `/uploads/seed/${fileName}`,
+          mediaType: isVideo ? MediaType.video : MediaType.image,
+          originalUrl: isVideo ? '/uploads/seed/memory-video.mp4' : `/uploads/seed/${fileName}`,
+          thumbnailUrl: isVideo ? `/uploads/seed/${fileName}` : null,
           width: 360,
           height: 480,
-          sizeBytes: BigInt(image.length),
+          sizeBytes: BigInt(isVideo ? statSync(resolve(uploadDirectory, 'memory-video.mp4')).size : image.length),
+          duration: isVideo ? 3 : null,
           status: MediaStatus.ready
         },
         create: {
           id: mediaId,
           postId,
           userId,
-          mediaType: MediaType.image,
-          originalUrl: `/uploads/seed/${fileName}`,
+          mediaType: isVideo ? MediaType.video : MediaType.image,
+          originalUrl: isVideo ? '/uploads/seed/memory-video.mp4' : `/uploads/seed/${fileName}`,
+          thumbnailUrl: isVideo ? `/uploads/seed/${fileName}` : null,
           width: 360,
           height: 480,
-          sizeBytes: BigInt(image.length),
+          sizeBytes: BigInt(isVideo ? statSync(resolve(uploadDirectory, 'memory-video.mp4')).size : image.length),
+          duration: isVideo ? 3 : null,
           status: MediaStatus.ready
         }
       });
       sequence += 1;
+    }
+  }
+}
+
+function createSeedVideo() {
+  const input = resolve(uploadDirectory, 'province-04.png');
+  const output = resolve(uploadDirectory, 'memory-video.mp4');
+  if (!existsSync(input)) return false;
+  try {
+    execFileSync('ffmpeg', [
+      '-y', '-loop', '1', '-i', input,
+      '-vf', "zoompan=z='min(zoom+0.0015,1.12)':d=90:s=360x480:fps=30,format=yuv420p",
+      '-t', '3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', output
+    ], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function seedSocialInteractions(currentUserId: string, socialUserIds: string[]) {
+  let commentSequence = 1;
+  for (let postSequence = 1; postSequence <= 12; postSequence += 1) {
+    const postId = deterministicId('41000000', postSequence);
+    await prisma.postLike.upsert({
+      where: { userId_postId: { userId: currentUserId, postId } },
+      update: {},
+      create: { userId: currentUserId, postId }
+    });
+    for (let item = 0; item < 2; item += 1) {
+      const authorId = socialUserIds[(postSequence + item) % socialUserIds.length];
+      const id = deterministicId('52000000', commentSequence);
+      await prisma.comment.upsert({
+        where: { id },
+        update: {
+          userId: authorId,
+          postId,
+          text: item === 0 ? '这个地点我也想去，照片很有现场感。' : '已经收藏到下一次出发清单。'
+        },
+        create: {
+          id,
+          userId: authorId,
+          postId,
+          text: item === 0 ? '这个地点我也想去，照片很有现场感。' : '已经收藏到下一次出发清单。'
+        }
+      });
+      commentSequence += 1;
+    }
+  }
+
+  for (const [index, friendId] of socialUserIds.entries()) {
+    const ordinal = index + 1;
+    const conversationId = deterministicId('60000000', ordinal);
+    await prisma.conversation.upsert({
+      where: { id: conversationId },
+      update: {},
+      create: { id: conversationId }
+    });
+    for (const [memberIndex, userId] of [currentUserId, friendId].entries()) {
+      await prisma.conversationMember.upsert({
+        where: { conversationId_userId: { conversationId, userId } },
+        update: {},
+        create: {
+          id: deterministicId('61000000', index * 2 + memberIndex + 1),
+          conversationId,
+          userId,
+          lastReadAt: memberIndex === 0 ? new Date(Date.UTC(2026, 5, 18, 10, 0, 0)) : null
+        }
+      });
+    }
+
+    const friendPostId = deterministicId('41000000', index * 3 + 1);
+    const myPostId = deterministicId('40000000', index * 5 + 1);
+    const messages = [
+      { senderId: friendId, text: '刚刚在这里留下一段回忆，分享给你看看。', postId: friendPostId },
+      { senderId: currentUserId, text: '看到了，这个地点很适合周末去。', postId: null },
+      { senderId: friendId, text: '下次一起走走，我把路线也发给你。', postId: null },
+      { senderId: currentUserId, text: '这是我之前去过的地方。', postId: myPostId }
+    ];
+    for (const [messageIndex, message] of messages.entries()) {
+      const id = deterministicId('62000000', index * 4 + messageIndex + 1);
+      await prisma.message.upsert({
+        where: { id },
+        update: message,
+        create: {
+          id,
+          conversationId,
+          ...message,
+          createdAt: new Date(Date.UTC(2026, 5, 18, 9 + index, messageIndex * 7, 0))
+        }
+      });
     }
   }
 }
@@ -446,7 +544,9 @@ async function main() {
   const { currentUser, socialUsers } = await upsertUsers();
   await seedRelationships(currentUser.id, socialUsers.map(({ id }) => id));
   await seedProvincePosts(currentUser.id);
-  await seedSocialPosts(socialUsers.map(({ id }) => id));
+  const hasVideo = createSeedVideo();
+  await seedSocialPosts(socialUsers.map(({ id }) => id), hasVideo);
+  await seedSocialInteractions(currentUser.id, socialUsers.map(({ id }) => id));
   console.log(`Seeded ${provincePlaces.length} province-level memories and ${socialUsers.length} social test accounts.`);
 }
 

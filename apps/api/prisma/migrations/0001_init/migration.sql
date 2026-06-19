@@ -42,6 +42,7 @@ CREATE TABLE "places" (
   "geohash" TEXT NOT NULL,
   "boundary" geometry,
   "parent_place_id" UUID,
+  "created_by_id" UUID,
   "is_sensitive" BOOLEAN NOT NULL DEFAULT false,
   "popularity_score" DOUBLE PRECISION NOT NULL DEFAULT 0,
   "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -108,6 +109,10 @@ ALTER TABLE "places"
   ADD CONSTRAINT "places_parent_place_id_fkey"
   FOREIGN KEY ("parent_place_id") REFERENCES "places"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
+ALTER TABLE "places"
+  ADD CONSTRAINT "places_created_by_id_fkey"
+  FOREIGN KEY ("created_by_id") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
 CREATE UNIQUE INDEX "follows_follower_id_following_id_key" ON "follows"("follower_id", "following_id");
 CREATE INDEX "posts_user_id_idx" ON "posts"("user_id");
 CREATE INDEX "posts_place_id_idx" ON "posts"("place_id");
@@ -117,5 +122,9 @@ CREATE INDEX "media_assets_user_id_idx" ON "media_assets"("user_id");
 CREATE INDEX "places_name_idx" ON "places"("name");
 CREATE INDEX "places_geohash_idx" ON "places"("geohash");
 CREATE INDEX "places_parent_place_id_idx" ON "places"("parent_place_id");
+CREATE INDEX "places_created_by_id_idx" ON "places"("created_by_id");
+CREATE INDEX "places_location_idx" ON "places" USING GIST (
+  ST_SetSRID(ST_MakePoint("longitude"::double precision, "latitude"::double precision), 4326)
+);
 CREATE INDEX "follows_follower_id_idx" ON "follows"("follower_id");
 CREATE INDEX "follows_following_id_idx" ON "follows"("following_id");

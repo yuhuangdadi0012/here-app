@@ -1,0 +1,34 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { CurrentUser } from '../auth/decorators/current-user.decorator';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { SafeUser } from '../users/users.service';
+import { CreatePlaceDto } from './dto/create-place.dto';
+import { NearbyPlacesDto } from './dto/nearby-places.dto';
+import { SearchPlacesDto } from './dto/search-places.dto';
+import { PlacesService } from './places.service';
+
+@Controller('places')
+export class PlacesController {
+  constructor(private readonly placesService: PlacesService) {}
+
+  @Get('search')
+  search(@Query() query: SearchPlacesDto) {
+    return this.placesService.search(query);
+  }
+
+  @Get('nearby')
+  nearby(@Query() query: NearbyPlacesDto) {
+    return this.placesService.nearby(query);
+  }
+
+  @Get(':id')
+  getById(@Param('id', ParseUUIDPipe) id: string) {
+    return this.placesService.getById(id);
+  }
+
+  @Post('custom')
+  @UseGuards(JwtAuthGuard)
+  createCustom(@CurrentUser() user: SafeUser, @Body() dto: CreatePlaceDto) {
+    return this.placesService.createCustom(user.id, dto);
+  }
+}

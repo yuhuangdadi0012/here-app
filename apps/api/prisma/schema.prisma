@@ -89,6 +89,7 @@ model User {
   mediaAssets    MediaAsset[]
   followers      Follow[]           @relation("user_followers")
   following      Follow[]           @relation("user_following")
+  createdPlaces  Place[]            @relation("place_creator")
 
   @@map("users")
 }
@@ -164,17 +165,20 @@ model Place {
   geohash         String
   boundary        Unsupported("geometry")?
   parentPlaceId   String?   @map("parent_place_id") @db.Uuid
+  createdById     String?   @map("created_by_id") @db.Uuid
   isSensitive     Boolean   @default(false) @map("is_sensitive")
   popularityScore Float     @default(0) @map("popularity_score")
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
   parentPlace     Place?    @relation("place_hierarchy", fields: [parentPlaceId], references: [id])
   childPlaces     Place[]   @relation("place_hierarchy")
+  createdBy       User?     @relation("place_creator", fields: [createdById], references: [id])
   posts           Post[]
 
   @@index([name])
   @@index([geohash])
   @@index([parentPlaceId])
+  @@index([createdById])
   @@map("places")
 }
 
@@ -191,4 +195,3 @@ model Follow {
   @@index([followingId])
   @@map("follows")
 }
-

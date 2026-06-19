@@ -21,7 +21,7 @@ The MVP validates one loop:
 
 1. Node.js 22+
 2. npm 10+
-3. Docker Desktop
+3. Colima, Docker CLI and Docker Compose
 4. Xcode 16+ for iOS development
 5. Optional: XcodeGen for project generation
 
@@ -29,7 +29,10 @@ The MVP validates one loop:
 
 ```bash
 npm install
-docker compose up -d
+colima start
+npm run db:start
+npm run db:migrate
+npm run db:seed
 ```
 
 ### Run
@@ -39,13 +42,10 @@ npm run dev:api
 npm run dev:admin
 ```
 
+The local API uses `http://localhost:3001/api`; PostgreSQL and Redis run in containers.
+
 ## GitHub
 
-Recommended repository name:
+Private repository:
 
-`here-app`
-
-Recommended visibility:
-
-`private`
-
+`github.com/yuhuangdadi0012/here-app`

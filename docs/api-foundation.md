@@ -8,6 +8,7 @@ Phase 2 foundation is now in place:
 2. PostgreSQL/PostGIS migration scaffold
 3. JWT auth
 4. User profile endpoints
+5. Place discovery endpoints
 
 ## Endpoints
 
@@ -59,6 +60,16 @@ Header:
 }
 ```
 
+### Places
+
+`GET /api/places/search?query=故宫&city=北京市`
+
+`GET /api/places/nearby?latitude=39.9&longitude=116.4&radiusKm=5`
+
+`GET /api/places/:id`
+
+`POST /api/places/custom` requires a bearer token. Sensitive places never expose exact coordinates or addresses.
+
 ## Database
 
 Prisma schema:
@@ -71,6 +82,5 @@ Initial SQL migration:
 
 ## Notes
 
-1. The machine still does not have Docker installed, so database runtime has not been launched locally yet.
-2. Prisma was pinned to `6.16.2` to avoid Prisma 7 config churn during MVP foundation work.
-
+1. Prisma stays on the stable `6.x` line to avoid Prisma 7 config churn during MVP foundation work.
+2. Local PostgreSQL/PostGIS and Redis run through Colima and Docker Compose.

@@ -11,12 +11,21 @@
     "dev:admin": "npm --workspace @here/admin run dev",
     "build:api": "npm --workspace @here/api run build",
     "build:admin": "npm --workspace @here/admin run build",
+    "db:start": "docker-compose up -d",
+    "db:stop": "docker-compose down",
+    "db:migrate": "npm --workspace @here/api exec prisma migrate deploy -- --schema ./prisma/schema.prisma",
+    "db:seed": "npm --workspace @here/api run prisma:seed",
     "lint": "npm run lint --workspaces --if-present",
     "format": "prettier --write ."
   },
   "devDependencies": {
+    "multer": "2.2.0",
+    "postcss": "8.5.15",
     "prettier": "^3.6.2",
     "typescript": "^5.9.2"
+  },
+  "overrides": {
+    "multer": "2.2.0",
+    "postcss": "8.5.15"
   }
 }
-

@@ -44,6 +44,15 @@ npm run dev:admin
 
 The local API uses `http://localhost:3001/api`; PostgreSQL and Redis run in containers.
 
+### iOS
+
+```bash
+xcodegen generate --spec apps/ios/project.yml --project apps/ios
+open apps/ios/Here.xcodeproj
+```
+
+The iOS simulator connects to the local API at `http://127.0.0.1:3001/api`. A physical iPhone must use the Mac's LAN address or a development tunnel instead.
+
 ## GitHub
 
 Private repository:

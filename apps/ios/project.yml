@@ -19,9 +19,10 @@ targets:
         MARKETING_VERSION: 0.1.0
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_CFBundleDisplayName: Here
+        INFOPLIST_KEY_HereAPIBaseURL: "http://127.0.0.1:3001/api"
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: Here 需要位置权限来展示附近内容、地点回忆和人生地图。
+        INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking: true
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: Here 需要访问相册来发布照片与视频回忆。
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Here 需要保存编辑后的内容与封面。
         INFOPLIST_KEY_NSCameraUsageDescription: Here 需要访问相机来记录现场回忆。
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Here 需要访问麦克风来拍摄带声音的视频。
-

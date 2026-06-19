@@ -50,6 +50,8 @@ Header:
 
 `Authorization: Bearer <accessToken>`
 
+`GET /api/users/me/stats` returns the signed-in user's follower, following, mutual-follow, public-like and post counts.
+
 `PATCH /api/users/me`
 
 ```json
@@ -81,7 +83,7 @@ Header:
 - `visibility`: `private` or `public`
 - `type`: currently `photo`
 
-`GET /api/posts/mine` returns the signed-in user's posts.
+`GET /api/posts/mine` returns up to 500 of the signed-in user's posts for profile-map rendering, including private and moderation states.
 
 `GET /api/posts/feed` returns reviewed public posts. Private posts publish immediately; public posts enter `pending_review`.
 
@@ -96,6 +98,8 @@ The following endpoints require a bearer token whose email appears in `ADMIN_EMA
 The admin console stores its token in tab-scoped `sessionStorage`; closing the tab clears the browser session.
 
 Local development media is stored under `uploads/` and served from `/uploads/:fileName`. Production will replace this with object storage.
+
+The deterministic local social and province-level map dataset is documented in `docs/test-data.md`.
 
 ## Database
 

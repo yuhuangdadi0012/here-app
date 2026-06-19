@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { Prisma, User, UserDefaultPrivacy } from '@prisma/client';
+import {
+  PostStatus,
+  PostVisibility,
+  Prisma,
+  User,
+  UserDefaultPrivacy
+} from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateMeDto } from './dto/update-me.dto';
 
@@ -64,6 +70,45 @@ export class UsersService {
     return this.toSafeUser(updatedUser);
   }
 
+  async profileStats(userId: string) {
+    const [followers, followingRows, likes, posts] = await Promise.all([
+      this.prisma.follow.count({ where: { followingId: userId } }),
+      this.prisma.follow.findMany({
+        where: { followerId: userId },
+        select: { followingId: true }
+      }),
+      this.prisma.post.aggregate({
+        where: {
+          userId,
+          status: PostStatus.published,
+          visibility: PostVisibility.public
+        },
+        _sum: { likeCount: true }
+      }),
+      this.prisma.post.count({
+        where: { userId, status: { not: PostStatus.deleted } }
+      })
+    ]);
+
+    const followingIds = followingRows.map(({ followingId }) => followingId);
+    const mutuals = followingIds.length
+      ? await this.prisma.follow.count({
+        where: {
+          followerId: { in: followingIds },
+          followingId: userId
+        }
+      })
+      : 0;
+
+    return {
+      followers,
+      following: followingIds.length,
+      mutuals,
+      likes: likes._sum.likeCount ?? 0,
+      posts
+    };
+  }
+
   toSafeUser(user: User): SafeUser {
     return {
       id: user.id,
@@ -81,4 +126,3 @@ export class UsersService {
     };
   }
 }
-

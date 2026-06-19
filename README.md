@@ -55,6 +55,8 @@ The iOS simulator connects to the local API at `http://127.0.0.1:3001/api`. A ph
 
 The current iOS flow supports account registration/login, Keychain session persistence, place discovery, photo publishing, a reviewed public memory feed and a private life-map profile built from the user's own posts. Public posts enter the protected moderation console before appearing in the app; private posts remain visible only to their owner. Development uploads are written to the ignored `uploads/` directory.
 
+Local QA accounts and the deterministic 34-region footprint dataset are documented in `docs/test-data.md`.
+
 ## GitHub
 
 Private repository:

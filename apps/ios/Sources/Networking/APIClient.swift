@@ -75,13 +75,26 @@ struct PostUser: Decodable {
 struct PostPlace: Decodable {
     let id: UUID
     let name: String
+    let province: String?
     let city: String?
     let district: String?
 }
 
 struct PostMedia: Decodable, Identifiable {
     let id: UUID
+    let mediaType: String
     let originalUrl: String?
+    let thumbnailUrl: String?
+}
+
+struct ProfileStats: Decodable {
+    let followers: Int
+    let following: Int
+    let mutuals: Int
+    let likes: Int
+    let posts: Int
+
+    static let empty = ProfileStats(followers: 0, following: 0, mutuals: 0, likes: 0, posts: 0)
 }
 
 struct FlexibleDouble: Codable, Hashable {
@@ -150,6 +163,12 @@ actor APIClient {
         var request = URLRequest(url: baseURL.appendingPathComponent("posts/mine"))
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return try await self.request(request, as: PostCollection.self).items
+    }
+
+    func profileStats(token: String) async throws -> ProfileStats {
+        var request = URLRequest(url: baseURL.appendingPathComponent("users/me/stats"))
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await self.request(request, as: ProfileStats.self)
     }
 
     nonisolated static func mediaURL(for path: String?) -> URL? {

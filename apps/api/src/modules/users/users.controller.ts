@@ -14,10 +14,15 @@ export class UsersController {
     return user;
   }
 
+  @Get('me/stats')
+  @UseGuards(JwtAuthGuard)
+  getMyStats(@CurrentUser() user: SafeUser) {
+    return this.usersService.profileStats(user.id);
+  }
+
   @Patch('me')
   @UseGuards(JwtAuthGuard)
   async updateMe(@CurrentUser() user: SafeUser, @Body() dto: UpdateMeDto) {
     return this.usersService.updateProfile(user.id, dto);
   }
 }
-

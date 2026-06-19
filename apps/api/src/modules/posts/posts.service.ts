@@ -10,7 +10,7 @@ const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/heic', 'imag
 
 const postInclude = {
   user: { select: { id: true, nickname: true, avatarUrl: true } },
-  place: { select: { id: true, name: true, city: true, district: true } },
+  place: { select: { id: true, name: true, province: true, city: true, district: true } },
   mediaAssets: {
     where: { status: MediaStatus.ready },
     select: { id: true, mediaType: true, originalUrl: true, thumbnailUrl: true }
@@ -75,7 +75,7 @@ export class PostsService {
     const items = await this.prisma.post.findMany({
       where: { userId, status: { not: PostStatus.deleted } },
       orderBy: { createdAt: 'desc' },
-      take: 50,
+      take: 500,
       include: postInclude
     });
     return { items };

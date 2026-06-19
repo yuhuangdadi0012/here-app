@@ -85,6 +85,16 @@ Header:
 
 `GET /api/posts/feed` returns reviewed public posts. Private posts publish immediately; public posts enter `pending_review`.
 
+### Moderation
+
+The following endpoints require a bearer token whose email appears in `ADMIN_EMAILS`:
+
+- `GET /api/admin/posts/pending`
+- `POST /api/admin/posts/:id/approve`
+- `POST /api/admin/posts/:id/reject`
+
+The admin console stores its token in tab-scoped `sessionStorage`; closing the tab clears the browser session.
+
 Local development media is stored under `uploads/` and served from `/uploads/:fileName`. Production will replace this with object storage.
 
 ## Database

@@ -91,6 +91,31 @@ export class PostsService {
     return { items };
   }
 
+  async pendingReview() {
+    const items = await this.prisma.post.findMany({
+      where: { status: PostStatus.pending_review },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+      include: postInclude
+    });
+    return { items };
+  }
+
+  async moderate(postId: string, action: 'approve' | 'reject') {
+    const existingPost = await this.prisma.post.findUnique({ where: { id: postId } });
+    if (!existingPost || existingPost.status !== PostStatus.pending_review) {
+      throw new NotFoundException('Pending post not found');
+    }
+
+    return this.prisma.post.update({
+      where: { id: postId },
+      data: action === 'approve'
+        ? { status: PostStatus.published, publishedAt: new Date() }
+        : { status: PostStatus.rejected, publishedAt: null },
+      include: postInclude
+    });
+  }
+
   private safeExtension(file: Express.Multer.File) {
     const originalExtension = extname(file.originalname).toLowerCase();
     if (/^\.(jpe?g|png|heic|heif|webp)$/.test(originalExtension)) return originalExtension;

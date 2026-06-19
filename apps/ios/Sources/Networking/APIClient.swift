@@ -46,11 +46,28 @@ struct PlaceCollection: Decodable {
 
 struct PostSummary: Decodable, Identifiable {
     let id: UUID
+    let title: String?
     let description: String?
     let status: String
     let visibility: String
+    let publishedAt: String?
+    let createdAt: String
+    let likeCount: Int
+    let commentCount: Int
+    let shareCount: Int
+    let user: PostUser
     let place: PostPlace?
     let mediaAssets: [PostMedia]
+}
+
+struct PostCollection: Decodable {
+    let items: [PostSummary]
+}
+
+struct PostUser: Decodable {
+    let id: UUID
+    let nickname: String
+    let avatarUrl: String?
 }
 
 struct PostPlace: Decodable {
@@ -86,10 +103,11 @@ struct FlexibleDouble: Codable, Hashable {
 actor APIClient {
     static let shared = APIClient()
 
-    private let baseURL: URL = {
+    nonisolated static let baseURL: URL = {
         let configuredURL = Bundle.main.object(forInfoDictionaryKey: "HereAPIBaseURL") as? String
         return URL(string: configuredURL ?? "http://127.0.0.1:3001/api")!
     }()
+    private let baseURL = APIClient.baseURL
     private let decoder = JSONDecoder()
 
     func register(email: String, nickname: String, password: String) async throws -> AuthResponse {
@@ -120,6 +138,16 @@ actor APIClient {
             URLQueryItem(name: "radiusKm", value: String(radiusKm))
         ]
         return try await request(components.url!, as: PlaceCollection.self).items
+    }
+
+    func publicFeed() async throws -> [PostSummary] {
+        try await request(baseURL.appendingPathComponent("posts/feed"), as: PostCollection.self).items
+    }
+
+    nonisolated static func mediaURL(for path: String?) -> URL? {
+        guard let path, !path.isEmpty else { return nil }
+        if let absoluteURL = URL(string: path), absoluteURL.scheme != nil { return absoluteURL }
+        return URL(string: path, relativeTo: baseURL.deletingLastPathComponent())?.absoluteURL
     }
 
     func createPost(

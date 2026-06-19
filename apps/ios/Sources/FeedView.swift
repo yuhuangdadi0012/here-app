@@ -1,58 +1,264 @@
 import SwiftUI
 
 struct FeedView: View {
+    @State private var posts: [PostSummary] = []
+    @State private var selectedChannel = FeedChannel.recommended
+    @State private var isLoading = false
+    @State private var errorMessage: String?
+
     var body: some View {
-        ZStack {
+        NavigationStack {
+            ZStack {
+                Color(red: 0.95, green: 0.94, blue: 0.89)
+                    .ignoresSafeArea()
+
+                Circle()
+                    .fill(Color.teal.opacity(0.14))
+                    .frame(width: 330, height: 330)
+                    .blur(radius: 4)
+                    .offset(x: -160, y: -330)
+
+                content
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .task { await loadFeed() }
+            .refreshable { await loadFeed() }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if isLoading && posts.isEmpty {
+            VStack(spacing: 16) {
+                ProgressView()
+                    .controlSize(.large)
+                Text("正在寻找留在地图上的回忆…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        } else if let errorMessage, posts.isEmpty {
+            ContentUnavailableView {
+                Label("暂时连不上 Here", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(errorMessage)
+            } actions: {
+                Button("重新加载") { Task { await loadFeed() } }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+            }
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 22) {
+                    feedHeader
+
+                    switch selectedChannel {
+                    case .recommended:
+                        if posts.isEmpty {
+                            feedEmptyState
+                        } else {
+                            ForEach(posts) { post in
+                                MemoryCard(post: post)
+                            }
+                        }
+                    case .nearby:
+                        channelPlaceholder(
+                            title: "附近的回忆即将抵达",
+                            message: "下一阶段会按当前位置与时间范围筛选公开内容。现在可以先到地图页发现地点。",
+                            icon: "location.circle"
+                        )
+                    case .following:
+                        channelPlaceholder(
+                            title: "从人生地图开始关注",
+                            message: "关注关系与授权内容将在社交阶段接入，这里不会用虚构数据填满页面。",
+                            icon: "person.2.circle"
+                        )
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.bottom, 30)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private var feedHeader: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("HERE")
+                        .font(.caption.bold())
+                        .tracking(5)
+                        .foregroundStyle(.teal)
+                    Text("此刻，留在这里")
+                        .font(.system(size: 34, weight: .black, design: .rounded))
+                        .tracking(-1.2)
+                }
+                Spacer()
+                Image(systemName: "globe.asia.australia.fill")
+                    .font(.title2)
+                    .foregroundStyle(.teal)
+            }
+
+            Picker("内容频道", selection: $selectedChannel) {
+                ForEach(FeedChannel.allCases) { channel in
+                    Text(channel.title).tag(channel)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(.top, 18)
+    }
+
+    private var feedEmptyState: some View {
+        ContentUnavailableView(
+            "第一段公开回忆还在路上",
+            systemImage: "photo.on.rectangle.angled",
+            description: Text("发布一张绑定地点的照片并通过审核后，它会出现在这里。")
+        )
+        .frame(minHeight: 420)
+    }
+
+    private func channelPlaceholder(title: String, message: String, icon: String) -> some View {
+        ContentUnavailableView(
+            title,
+            systemImage: icon,
+            description: Text(message)
+        )
+        .frame(minHeight: 420)
+    }
+
+    @MainActor
+    private func loadFeed() async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+
+        do {
+            posts = try await APIClient.shared.publicFeed()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private enum FeedChannel: String, CaseIterable, Identifiable {
+    case recommended
+    case nearby
+    case following
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .recommended: "推荐"
+        case .nearby: "附近"
+        case .following: "关注"
+        }
+    }
+}
+
+private struct MemoryCard: View {
+    let post: PostSummary
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            AsyncImage(url: APIClient.mediaURL(for: post.mediaAssets.first?.originalUrl)) { phase in
+                switch phase {
+                case .empty:
+                    ZStack {
+                        Color.teal.opacity(0.12)
+                        ProgressView()
+                    }
+                case .success(let image):
+                    image
+                        .resizable()
+                        .scaledToFill()
+                case .failure:
+                    ZStack {
+                        LinearGradient(colors: [.teal.opacity(0.7), .orange.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                        Image(systemName: "photo.badge.exclamationmark")
+                            .font(.largeTitle)
+                            .foregroundStyle(.white)
+                    }
+                @unknown default:
+                    Color.gray.opacity(0.2)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 510)
+            .clipped()
+
             LinearGradient(
-                colors: [
-                    Color(red: 0.06, green: 0.22, blue: 0.28),
-                    Color(red: 0.08, green: 0.38, blue: 0.41),
-                    Color(red: 0.95, green: 0.56, blue: 0.26)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                colors: [.clear, .black.opacity(0.08), .black.opacity(0.86)],
+                startPoint: .top,
+                endPoint: .bottom
             )
-            .ignoresSafeArea()
 
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Here")
-                    .font(.system(size: 38, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: 12) {
+                Spacer()
 
-                Text("把照片和视频留在地图上，让用户通过地点、时间和朋友重新看见过去。")
-                    .font(.title3)
-                    .foregroundStyle(.white.opacity(0.88))
-
-                VStack(alignment: .leading, spacing: 12) {
-                    FeedCard(title: "推荐", subtitle: "根据地点、兴趣与热度混排")
-                    FeedCard(title: "附近", subtitle: "按当前位置查看今天与历史内容")
-                    FeedCard(title: "关注", subtitle: "关注的人与公开人生地图")
+                if let place = post.place {
+                    Label(place.name, systemImage: "mappin.and.ellipse")
+                        .font(.subheadline.bold())
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(.ultraThinMaterial, in: Capsule())
                 }
 
-                Spacer()
-            }
-            .padding(24)
-        }
-    }
-}
+                Text(post.description ?? post.title ?? "一段留在这里的回忆")
+                    .font(.title2.bold())
+                    .lineLimit(3)
 
-private struct FeedCard: View {
-    let title: String
-    let subtitle: String
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(.white.opacity(0.2))
+                        .frame(width: 34, height: 34)
+                        .overlay {
+                            Text(String(post.user.nickname.prefix(1)))
+                                .font(.subheadline.bold())
+                        }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(Color(red: 0.06, green: 0.22, blue: 0.28))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(post.user.nickname)
+                            .font(.subheadline.bold())
+                        Text(post.relativeTime)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
 
-            Text(subtitle)
+                    Spacer()
+
+                    Label("\(post.likeCount)", systemImage: "heart")
+                    Label("\(post.commentCount)", systemImage: "bubble")
+                    ShareLink(item: post.shareText) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("分享这段回忆")
+                }
                 .font(.subheadline)
-                .foregroundStyle(Color(red: 0.23, green: 0.31, blue: 0.33))
+            }
+            .foregroundStyle(.white)
+            .padding(20)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.88), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .frame(height: 510)
+        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .shadow(color: .black.opacity(0.14), radius: 24, y: 14)
+        .accessibilityElement(children: .contain)
     }
 }
 
+private extension PostSummary {
+    var shareText: String {
+        let placeName = place?.name ?? "这里"
+        return "\(description ?? title ?? "一段回忆") · \(placeName) · Here"
+    }
+
+    var relativeTime: String {
+        let value = publishedAt ?? createdAt
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = formatter.date(from: value) else { return "刚刚" }
+        let relativeFormatter = RelativeDateTimeFormatter()
+        relativeFormatter.locale = Locale(identifier: "zh_Hans_CN")
+        return relativeFormatter.localizedString(for: date, relativeTo: Date())
+    }
+}

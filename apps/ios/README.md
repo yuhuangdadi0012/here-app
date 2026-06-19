@@ -4,7 +4,7 @@ Apple-first client for Here, built with SwiftUI.
 
 ## Current status
 
-This repository includes the source tree and an `XcodeGen` project spec so the iOS app can be generated once full Xcode is installed.
+The native SwiftUI app now includes authentication, Keychain session persistence, place discovery, photo publishing and a reviewed public memory feed. The repository also keeps an `XcodeGen` project spec for reproducible project generation.
 
 ## Requirements
 
@@ -17,4 +17,3 @@ This repository includes the source tree and an `XcodeGen` project spec so the i
 xcodegen generate
 open Here.xcodeproj
 ```
-

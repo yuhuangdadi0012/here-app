@@ -17,6 +17,7 @@ targets:
         SWIFT_VERSION: 6.0
         CURRENT_PROJECT_VERSION: 1
         MARKETING_VERSION: 0.1.0
+        GENERATE_INFOPLIST_FILE: true
         INFOPLIST_KEY_UILaunchScreen_Generation: true
         INFOPLIST_KEY_CFBundleDisplayName: Here
         INFOPLIST_KEY_HereAPIBaseURL: "http://127.0.0.1:3001/api"

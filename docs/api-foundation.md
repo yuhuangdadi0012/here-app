@@ -9,6 +9,7 @@ Phase 2 foundation is now in place:
 3. JWT auth
 4. User profile endpoints
 5. Place discovery endpoints
+6. Photo publishing and media delivery
 
 ## Endpoints
 
@@ -69,6 +70,22 @@ Header:
 `GET /api/places/:id`
 
 `POST /api/places/custom` requires a bearer token. Sensitive places never expose exact coordinates or addresses.
+
+### Posts
+
+`POST /api/posts` requires a bearer token and `multipart/form-data`:
+
+- `media`: JPEG, PNG, HEIC, HEIF or WebP image, maximum 15 MB
+- `placeId`: UUID of an existing place
+- `description`: memory text
+- `visibility`: `private` or `public`
+- `type`: currently `photo`
+
+`GET /api/posts/mine` returns the signed-in user's posts.
+
+`GET /api/posts/feed` returns reviewed public posts. Private posts publish immediately; public posts enter `pending_review`.
+
+Local development media is stored under `uploads/` and served from `/uploads/:fileName`. Production will replace this with object storage.
 
 ## Database
 

@@ -1,0 +1,66 @@
+import Foundation
+
+struct UserProfile: Codable, Identifiable, Hashable {
+    let id: UUID
+    let email: String?
+    let phone: String?
+    let nickname: String
+    let avatarUrl: String?
+    let bio: String?
+    let city: String?
+}
+
+struct AuthResponse: Decodable {
+    let accessToken: String
+    let user: UserProfile
+}
+
+@MainActor
+final class AppSession: ObservableObject {
+    @Published private(set) var user: UserProfile?
+    @Published private(set) var accessToken: String?
+    @Published private(set) var isBusy = false
+
+    private let tokenAccount = "access-token"
+    private let profileKey = "here.session.profile"
+
+    init() {
+        accessToken = KeychainStore.read(account: tokenAccount)
+        if let data = UserDefaults.standard.data(forKey: profileKey) {
+            user = try? JSONDecoder().decode(UserProfile.self, from: data)
+        }
+    }
+
+    var isAuthenticated: Bool { accessToken != nil }
+
+    func login(email: String, password: String) async throws {
+        try await authenticate {
+            try await APIClient.shared.login(email: email, password: password)
+        }
+    }
+
+    func register(email: String, nickname: String, password: String) async throws {
+        try await authenticate {
+            try await APIClient.shared.register(email: email, nickname: nickname, password: password)
+        }
+    }
+
+    func logout() {
+        KeychainStore.delete(account: tokenAccount)
+        UserDefaults.standard.removeObject(forKey: profileKey)
+        accessToken = nil
+        user = nil
+    }
+
+    private func authenticate(_ operation: () async throws -> AuthResponse) async throws {
+        isBusy = true
+        defer { isBusy = false }
+        let response = try await operation()
+        try KeychainStore.save(response.accessToken, account: tokenAccount)
+        if let data = try? JSONEncoder().encode(response.user) {
+            UserDefaults.standard.set(data, forKey: profileKey)
+        }
+        accessToken = response.accessToken
+        user = response.user
+    }
+}

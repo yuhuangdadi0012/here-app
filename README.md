@@ -53,6 +53,8 @@ open apps/ios/Here.xcodeproj
 
 The iOS simulator connects to the local API at `http://127.0.0.1:3001/api`. A physical iPhone must use the Mac's LAN address or a development tunnel instead.
 
+The current iOS flow supports account registration/login, Keychain session persistence, photo selection, place search and private/public photo publishing. Development uploads are written to the ignored `uploads/` directory.
+
 ## GitHub
 
 Private repository:

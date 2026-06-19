@@ -8,6 +8,7 @@ outputs
 dist
 .next
 coverage
+uploads
 *.log
 *.tsbuildinfo
 ios/build

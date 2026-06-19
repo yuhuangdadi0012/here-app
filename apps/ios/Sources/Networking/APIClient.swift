@@ -44,6 +44,27 @@ struct PlaceCollection: Decodable {
     let items: [Place]
 }
 
+struct PostSummary: Decodable, Identifiable {
+    let id: UUID
+    let description: String?
+    let status: String
+    let visibility: String
+    let place: PostPlace?
+    let mediaAssets: [PostMedia]
+}
+
+struct PostPlace: Decodable {
+    let id: UUID
+    let name: String
+    let city: String?
+    let district: String?
+}
+
+struct PostMedia: Decodable, Identifiable {
+    let id: UUID
+    let originalUrl: String?
+}
+
 struct FlexibleDouble: Codable, Hashable {
     let value: Double
 
@@ -71,6 +92,20 @@ actor APIClient {
     }()
     private let decoder = JSONDecoder()
 
+    func register(email: String, nickname: String, password: String) async throws -> AuthResponse {
+        try await authRequest(
+            path: "auth/register",
+            body: ["email": email, "nickname": nickname, "password": password]
+        )
+    }
+
+    func login(email: String, password: String) async throws -> AuthResponse {
+        try await authRequest(
+            path: "auth/login",
+            body: ["email": email, "password": password]
+        )
+    }
+
     func searchPlaces(query: String) async throws -> [Place] {
         var components = URLComponents(url: baseURL.appendingPathComponent("places/search"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "query", value: query)]
@@ -87,14 +122,55 @@ actor APIClient {
         return try await request(components.url!, as: PlaceCollection.self).items
     }
 
+    func createPost(
+        token: String,
+        imageData: Data,
+        mimeType: String,
+        fileName: String,
+        description: String,
+        visibility: String,
+        placeId: UUID
+    ) async throws -> PostSummary {
+        let boundary = "HereBoundary-\(UUID().uuidString)"
+        var body = Data()
+        body.appendFormField("type", value: "photo", boundary: boundary)
+        body.appendFormField("placeId", value: placeId.uuidString, boundary: boundary)
+        body.appendFormField("description", value: description, boundary: boundary)
+        body.appendFormField("visibility", value: visibility, boundary: boundary)
+        body.append("--\(boundary)\r\n")
+        body.append("Content-Disposition: form-data; name=\"media\"; filename=\"\(fileName)\"\r\n")
+        body.append("Content-Type: \(mimeType)\r\n\r\n")
+        body.append(imageData)
+        body.append("\r\n--\(boundary)--\r\n")
+
+        var request = URLRequest(url: baseURL.appendingPathComponent("posts"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return try await self.request(request, as: PostSummary.self)
+    }
+
+    private func authRequest(path: String, body: [String: String]) async throws -> AuthResponse {
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        return try await self.request(request, as: AuthResponse.self)
+    }
+
     private func request<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
-        let (data, response) = try await URLSession.shared.data(from: url)
+        try await request(URLRequest(url: url), as: type)
+    }
+
+    private func request<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+        let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else {
             throw APIError.invalidResponse
         }
 
         guard (200..<300).contains(response.statusCode) else {
-            let message = (try? JSONDecoder().decode(ServerError.self, from: data).message)
+            let message = (try? decoder.decode(ServerError.self, from: data).displayMessage)
                 ?? "服务暂时不可用。"
             throw APIError.server(message)
         }
@@ -104,5 +180,28 @@ actor APIClient {
 }
 
 private struct ServerError: Decodable {
-    let message: String
+    let displayMessage: String
+
+    private enum CodingKeys: String, CodingKey { case message }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let message = try? container.decode(String.self, forKey: .message) {
+            displayMessage = message
+        } else {
+            displayMessage = try container.decode([String].self, forKey: .message).joined(separator: "\n")
+        }
+    }
+}
+
+private extension Data {
+    mutating func append(_ string: String) {
+        append(Data(string.utf8))
+    }
+
+    mutating func appendFormField(_ name: String, value: String, boundary: String) {
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n")
+        append("\(value)\r\n")
+    }
 }

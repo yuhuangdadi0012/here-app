@@ -7,7 +7,7 @@ export class HealthController {
     return {
       name: 'Here API',
       status: 'ok',
-      phase: 'place-discovery',
+      phase: 'auth-place-publishing-mvp',
       region: 'CN',
       client: 'ios-first'
     };

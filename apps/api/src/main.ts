@@ -1,10 +1,16 @@
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './modules/app.module';
 import { ValidationPipe } from '@nestjs/common';
+import { NestExpressApplication } from '@nestjs/platform-express';
+import { join } from 'node:path';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
   app.setGlobalPrefix('api');
+  app.useStaticAssets(
+    process.env.UPLOAD_DIR ?? join(process.cwd(), 'uploads'),
+    { prefix: '/uploads/' }
+  );
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

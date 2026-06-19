@@ -59,6 +59,8 @@ Public posts enter the protected moderation console before appearing in the app;
 
 Local QA accounts, conversations and the deterministic 34-region footprint dataset are documented in `docs/test-data.md`.
 
+Product intent, communication coverage and launch-blocking gaps are tracked in `docs/product-intent-audit.md`. Review it before each product iteration so Here stays centered on moments, memories and places.
+
 ## GitHub
 
 Private repository:

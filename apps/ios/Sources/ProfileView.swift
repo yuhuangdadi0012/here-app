@@ -17,6 +17,9 @@ struct ProfileView: View {
     @State private var errorMessage: String?
     @State private var selectedSocialKind: SocialKind?
     @State private var showsSettings = false
+    @State private var showsPeopleDiscovery = false
+    @State private var showsVisitors = false
+    @State private var shouldFocusOnCurrentLocation = false
     @FocusState private var searchFieldIsFocused: Bool
 
     private static let chinaRegion = MKCoordinateRegion(
@@ -29,16 +32,29 @@ struct ProfileView: View {
             ZStack(alignment: .top) {
                 mapSection
                     .ignoresSafeArea()
-                ProfileIdentityHeader(user: session.user, stats: stats) { kind in
-                    selectedSocialKind = kind
+                VStack(spacing: 8) {
+                    ProfileTopActions(
+                        onAddFriend: { showsPeopleDiscovery = true },
+                        onVisitors: { showsVisitors = true },
+                        onSearch: {
+                            withAnimation(.snappy) {
+                                isSearching = true
+                                searchFieldIsFocused = true
+                            }
+                        },
+                        onSettings: { showsSettings = true }
+                    )
+                    ProfileIdentityHeader(user: session.user, stats: stats) { kind in
+                        selectedSocialKind = kind
+                    }
                 }
-                .padding(.top, 56)
-                settingsButton
+                .padding(.horizontal, 12)
             }
             .toolbar(.hidden, for: .navigationBar)
-            .task { await loadProfile() }
+            .task(id: session.accessToken) { await loadProfile() }
             .onChange(of: locationManager.location) { _, location in
-                guard let coordinate = location?.coordinate else { return }
+                guard shouldFocusOnCurrentLocation, let coordinate = location?.coordinate else { return }
+                shouldFocusOnCurrentLocation = false
                 withAnimation(.easeInOut(duration: 0.55)) {
                     cameraPosition = .region(
                         MKCoordinateRegion(
@@ -58,6 +74,13 @@ struct ProfileView: View {
             .sheet(isPresented: $showsSettings) {
                 SettingsView()
                     .environmentObject(session)
+            }
+            .sheet(isPresented: $showsPeopleDiscovery) {
+                PeopleDiscoverySheet()
+                    .environmentObject(session)
+            }
+            .sheet(isPresented: $showsVisitors) {
+                VisitorPrivacySheet()
             }
         }
     }
@@ -135,7 +158,7 @@ struct ProfileView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .background(.ultraThinMaterial, in: Capsule())
-            .padding(.top, 220)
+            .padding(.top, 268)
             .padding(.leading, 12)
     }
 
@@ -151,7 +174,19 @@ struct ProfileView: View {
             Divider().padding(.horizontal, 9)
 
             Button {
+                shouldFocusOnCurrentLocation = true
                 locationManager.requestLocation()
+                if let coordinate = locationManager.location?.coordinate {
+                    shouldFocusOnCurrentLocation = false
+                    withAnimation(.easeInOut(duration: 0.55)) {
+                        cameraPosition = .region(
+                            MKCoordinateRegion(
+                                center: coordinate,
+                                span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
+                            )
+                        )
+                    }
+                }
             } label: {
                 Image(systemName: "location.fill")
             }
@@ -170,7 +205,7 @@ struct ProfileView: View {
         .foregroundStyle(.primary)
         .frame(width: 48)
         .background(.ultraThinMaterial, in: Capsule())
-        .padding(.top, 220)
+        .padding(.top, 268)
         .padding(.trailing, 12)
     }
 
@@ -248,22 +283,6 @@ struct ProfileView: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .padding(12)
         .transition(.move(edge: .bottom).combined(with: .opacity))
-    }
-
-    private var settingsButton: some View {
-        HStack {
-            Spacer()
-            Button { showsSettings = true } label: {
-                Image(systemName: "line.3.horizontal")
-                    .font(.title3)
-                    .frame(width: 46, height: 46)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .foregroundStyle(.primary)
-            .accessibilityLabel("设置")
-        }
-        .padding(.top, 0)
-        .padding(.trailing, 16)
     }
 
     private var memoryGroups: [MemoryMapGroup] {
@@ -476,6 +495,119 @@ private struct SocialListSheet: View {
     }
 }
 
+private struct PeopleDiscoverySheet: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var people: [SocialUser] = []
+    @State private var selectedUser: SocialUser?
+    @State private var followingIDs = Set<UUID>()
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if people.isEmpty {
+                    ProgressView("正在寻找热爱地点与回忆的人…")
+                } else {
+                    List(people) { person in
+                        HStack(spacing: 12) {
+                            Button { selectedUser = person } label: {
+                                Circle()
+                                    .fill(.teal.gradient)
+                                    .frame(width: 48, height: 48)
+                                    .overlay {
+                                        Text(String(person.nickname.prefix(1)))
+                                            .font(.headline)
+                                            .foregroundStyle(.white)
+                                    }
+                            }
+                            .buttonStyle(.plain)
+
+                            Button { selectedUser = person } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(person.nickname).font(.headline)
+                                    Text(person.city ?? "正在 Here 留下此刻与回忆")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+
+                            Spacer()
+                            Button(followingIDs.contains(person.id) ? "已关注" : "关注") {
+                                Task { await toggle(person) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(followingIDs.contains(person.id) ? .gray : .teal)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("添加朋友")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .task { await load() }
+            .sheet(item: $selectedUser) { person in
+                PublicProfileSheet(userId: person.id)
+                    .environmentObject(session)
+            }
+        }
+    }
+
+    @MainActor private func load() async {
+        guard let token = session.accessToken else { return }
+        async let posts = APIClient.shared.publicFeed()
+        async let following = APIClient.shared.socialUsers(token: token, kind: "following")
+        let loadedPosts = (try? await posts) ?? []
+        let loadedFollowing = (try? await following) ?? []
+        followingIDs = Set(loadedFollowing.map(\.id))
+
+        var seen = Set<UUID>()
+        people = loadedPosts.compactMap { post in
+            guard post.user.id != session.user?.id, seen.insert(post.user.id).inserted else { return nil }
+            return SocialUser(
+                id: post.user.id,
+                nickname: post.user.nickname,
+                avatarUrl: post.user.avatarUrl,
+                bio: nil,
+                city: post.place?.city,
+                isFollowing: followingIDs.contains(post.user.id),
+                followsYou: nil
+            )
+        }
+    }
+
+    @MainActor private func toggle(_ person: SocialUser) async {
+        guard let token = session.accessToken,
+              let isFollowing = try? await APIClient.shared.toggleFollow(token: token, userId: person.id) else { return }
+        if isFollowing { followingIDs.insert(person.id) }
+        else { followingIDs.remove(person.id) }
+    }
+}
+
+private struct VisitorPrivacySheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ContentUnavailableView {
+                Label("新访客", systemImage: "eye.circle.fill")
+            } description: {
+                Text("Here 不会偷偷记录或公开浏览轨迹。访客功能上线前会先提供关闭入口，并只显示用户明确允许的访问记录。")
+            }
+            .navigationTitle("主页访客")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+}
+
 private struct SettingsView: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
@@ -522,6 +654,46 @@ private struct SettingsView: View {
     }
 }
 
+private struct ProfileTopActions: View {
+    let onAddFriend: () -> Void
+    let onVisitors: () -> Void
+    let onSearch: () -> Void
+    let onSettings: () -> Void
+
+    var body: some View {
+        HStack(spacing: 0) {
+            action("添加朋友", icon: "person.badge.plus", action: onAddFriend)
+            action("新访客", icon: "clock.arrow.circlepath", action: onVisitors)
+            action("搜索", icon: "magnifyingglass", action: onSearch)
+            Button(action: onSettings) {
+                Image(systemName: "line.3.horizontal")
+                    .font(.title3.bold())
+                    .frame(width: 48, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("设置")
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 6)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(.white.opacity(0.42), lineWidth: 0.8)
+        }
+    }
+
+    private func action(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.caption.bold())
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct ProfileIdentityHeader: View {
     let user: UserProfile?
     let stats: ProfileStats
@@ -529,7 +701,7 @@ private struct ProfileIdentityHeader: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 18) {
-            VStack(spacing: 7) {
+            VStack(spacing: 4) {
                 Circle()
                     .fill(
                         LinearGradient(
@@ -544,6 +716,10 @@ private struct ProfileIdentityHeader: View {
                             .font(.title.bold())
                             .foregroundStyle(.white)
                     }
+                Text("ID \(user?.id.uuidString.prefix(8).lowercased() ?? "new-user")")
+                    .font(.system(size: 9, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Text(user?.nickname ?? "Here 用户")
                     .font(.headline)
                     .lineLimit(1)
@@ -559,16 +735,17 @@ private struct ProfileIdentityHeader: View {
                 Text(user?.bio?.isEmpty == false ? user?.bio ?? "" : "把去过的地方，慢慢留成一张地图。")
                     .font(.subheadline.weight(.medium))
                     .lineLimit(2)
-                Text("Here ID · \(user?.id.uuidString.prefix(8).lowercased() ?? "new-user")")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .foregroundStyle(.primary)
-        .shadow(color: .white.opacity(0.95), radius: 3)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(.white.opacity(0.42), lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 5)
     }
 }
 

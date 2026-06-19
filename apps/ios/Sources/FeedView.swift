@@ -293,13 +293,14 @@ struct ImmersivePostView: View {
     }
 
     var body: some View {
-        ZStack {
-            FeedMediaView(media: post.mediaAssets.first)
-            .clipped()
+        GeometryReader { proxy in
+            ZStack {
+                FeedMediaView(media: post.mediaAssets.first)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
 
-            LinearGradient(colors: [.black.opacity(0.05), .clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(colors: [.black.opacity(0.05), .clear, .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
 
-            HStack(alignment: .bottom, spacing: 14) {
                 VStack(alignment: .leading, spacing: 9) {
                     Spacer()
                     Button(action: onAvatar) {
@@ -314,16 +315,28 @@ struct ImmersivePostView: View {
                         Label(place.name, systemImage: "mappin.and.ellipse")
                             .font(.subheadline.bold())
                     }
-                    Label(post.memoryTimeText, systemImage: "clock.arrow.circlepath")
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.74))
+                    HStack(spacing: 8) {
+                        Label(post.memoryKindLabel, systemImage: post.memoryKindIcon)
+                            .font(.caption.bold())
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(.ultraThinMaterial, in: Capsule())
+                        Text(post.memoryTimeText)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
                 }
+                .foregroundStyle(.white)
+                .padding(.leading, 18)
+                .padding(.trailing, 88)
+                .padding(.bottom, 24)
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
 
-                VStack(spacing: 19) {
+                VStack(spacing: 20) {
                     Button(action: onAvatar) {
                         Circle()
                             .fill(.white.opacity(0.22))
-                            .frame(width: 48, height: 48)
+                            .frame(width: 50, height: 50)
                             .overlay { Text(String(post.user.nickname.prefix(1))).font(.headline) }
                             .overlay { Circle().stroke(.white, lineWidth: 2) }
                     }
@@ -333,13 +346,15 @@ struct ImmersivePostView: View {
                     InteractionButton(icon: "bubble.right.fill", value: post.commentCount, action: onComments)
                     InteractionButton(icon: "arrowshape.turn.up.right.fill", value: post.shareCount, action: onShare)
                 }
+                .foregroundStyle(.white)
+                .padding(.trailing, 10)
+                .padding(.bottom, 76)
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottomTrailing)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.bottom, 22)
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
         }
         .background(.black)
-        .clipShape(Rectangle())
     }
 
     @MainActor
@@ -666,6 +681,15 @@ extension PostSummary {
         let raw = shotAt ?? publishedAt ?? createdAt
         return raw.memoryDateText
     }
+
+    var memoryKindLabel: String {
+        let raw = shotAt ?? publishedAt ?? createdAt
+        return raw.isRecentMemory ? "此刻" : "回忆"
+    }
+
+    var memoryKindIcon: String {
+        memoryKindLabel == "此刻" ? "sparkles" : "clock.arrow.circlepath"
+    }
 }
 
 private extension String {
@@ -677,6 +701,12 @@ private extension String {
         formatter.locale = Locale(identifier: "zh_Hans_CN")
         formatter.dateFormat = Calendar.current.isDateInToday(date) ? "今天 HH:mm" : "yyyy年M月d日"
         return formatter.string(from: date)
+    }
+    var isRecentMemory: Bool {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = parser.date(from: self) else { return false }
+        return abs(date.timeIntervalSinceNow) <= 86_400
     }
     var shortMemoryDate: String { memoryDateText }
 }

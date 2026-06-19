@@ -1,0 +1,22 @@
+{
+  "name": "here-app",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace @here/api run start:dev",
+    "dev:admin": "npm --workspace @here/admin run dev",
+    "build:api": "npm --workspace @here/api run build",
+    "build:admin": "npm --workspace @here/admin run build",
+    "lint": "npm run lint --workspaces --if-present",
+    "format": "prettier --write ."
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.2"
+  }
+}
+

@@ -2,7 +2,9 @@ import SwiftUI
 
 struct InboxView: View {
     @EnvironmentObject private var session: AppSession
+    @StateObject private var realtime = RealtimeMessagesClient()
     @State private var conversations: [ConversationSummary] = []
+    @State private var notifications: [NotificationItem] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var selectedShortcut: NotificationCategory?
@@ -37,7 +39,13 @@ struct InboxView: View {
             .listStyle(.plain)
             .navigationTitle("消息")
             .refreshable { await load() }
-            .task { await load() }
+            .task {
+                await load()
+                if let token = session.accessToken { realtime.start(token: token) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .hereRealtimeMessage)) { _ in
+                Task { await load() }
+            }
         }
     }
 
@@ -50,7 +58,11 @@ struct InboxView: View {
         }
         .padding(.vertical, 14)
         .sheet(item: $selectedShortcut) { category in
-            NotificationList(category: category)
+            NotificationList(
+                category: category,
+                notifications: notifications.filter { category.matches($0.type) }
+            )
+            .environmentObject(session)
         }
     }
 
@@ -61,7 +73,11 @@ struct InboxView: View {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            conversations = try await APIClient.shared.conversations(token: token)
+            async let loadedConversations = APIClient.shared.conversations(token: token)
+            async let loadedNotifications = APIClient.shared.notifications(token: token)
+            let loaded = try await (loadedConversations, loadedNotifications)
+            conversations = loaded.0
+            notifications = loaded.1.items
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -98,36 +114,56 @@ private enum NotificationCategory: String, Identifiable {
         case .system: "系统通知"
         }
     }
+    func matches(_ type: String) -> Bool {
+        switch self {
+        case .likes: type == "like"
+        case .comments: type == "comment"
+        case .followers: type == "follow"
+        case .system: ["message", "moderation", "system", "place_update"].contains(type)
+        }
+    }
 }
 
 private struct NotificationList: View {
+    @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
     let category: NotificationCategory
-
-    private var messages: [String] {
-        switch category {
-        case .likes: ["陈小路赞了你在上海留下的回忆", "阿宁看海收藏了你的海南足迹", "川川赞了你的成都内容"]
-        case .comments: ["北方小周：这个地方我也去过", "陈小路：下次一起出发", "阿宁看海：这里的日落很美"]
-        case .followers: ["北方小周关注了你", "阿宁看海与你互相关注", "川川与你互相关注"]
-        case .system: ["公开内容审核通过后会进入推荐与附近", "你的年度回忆地图已更新", "请勿公开家庭住址等敏感地点"]
-        }
-    }
+    let notifications: [NotificationItem]
 
     var body: some View {
         NavigationStack {
-            List(messages, id: \.self) { message in
+            List(notifications) { notification in
                 HStack(spacing: 12) {
-                    Circle().fill(.teal.opacity(0.16)).frame(width: 42, height: 42)
-                        .overlay { Image(systemName: "bell.badge.fill").foregroundStyle(.teal) }
+                    Circle().fill(notification.isRead ? Color.gray.opacity(0.12) : Color.teal.opacity(0.18)).frame(width: 42, height: 42)
+                        .overlay { Text(String(notification.actor?.nickname.prefix(1) ?? "H")).foregroundStyle(.teal) }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(message)
-                        Text("今天").font(.caption).foregroundStyle(.secondary)
+                        Text(notification.title).font(.subheadline.bold())
+                        Text(notification.body).font(.caption).foregroundStyle(.secondary)
+                        Text(notification.createdAt.notificationTime).font(.caption2).foregroundStyle(.tertiary)
                     }
+                }
+            }
+            .overlay {
+                if notifications.isEmpty {
+                    ContentUnavailableView("暂无\(category.title)", systemImage: "bell.slash")
                 }
             }
             .navigationTitle(category.title)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task {
+                guard let token = session.accessToken else { return }
+                try? await APIClient.shared.markNotificationsRead(token: token)
+            }
         }
+    }
+}
+
+private extension String {
+    var notificationTime: String {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = parser.date(from: self) else { return "刚刚" }
+        return date.formatted(.relative(presentation: .named))
     }
 }
 
@@ -168,6 +204,7 @@ private struct ConversationRow: View {
 
 private struct ChatView: View {
     @EnvironmentObject private var session: AppSession
+    @StateObject private var realtime = RealtimeMessagesClient()
     let conversation: ConversationSummary
     @State private var messages: [MessageItem] = []
     @State private var text = ""
@@ -210,7 +247,15 @@ private struct ChatView: View {
         }
         .navigationTitle(person?.nickname ?? "聊天")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
+        .task {
+            await load()
+            if let token = session.accessToken { realtime.start(token: token) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .hereRealtimeMessage)) { notification in
+            guard let rawId = notification.userInfo?["conversationId"] as? String,
+                  rawId == conversation.id.uuidString else { return }
+            Task { await load() }
+        }
         .fullScreenCover(item: $selectedPost) { post in PostDetailView(post: post) }
     }
 

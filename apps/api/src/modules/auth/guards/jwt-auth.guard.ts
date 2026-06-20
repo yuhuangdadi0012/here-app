@@ -32,7 +32,7 @@ export class JwtAuthGuard implements CanActivate {
 
     const user = await this.usersService.findById(payload.sub);
 
-    if (!user) {
+    if (!user || user.status !== 'active') {
       throw new UnauthorizedException('User no longer exists');
     }
 

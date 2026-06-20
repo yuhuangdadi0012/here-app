@@ -1,5 +1,5 @@
-import { UserDefaultPrivacy } from '@prisma/client';
-import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { MessagePrivacy, UserDefaultPrivacy } from '@prisma/client';
+import { IsBoolean, IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class UpdateMeDto {
   @IsOptional()
@@ -27,5 +27,20 @@ export class UpdateMeDto {
   @IsOptional()
   @IsEnum(UserDefaultPrivacy)
   defaultPrivacy?: UserDefaultPrivacy;
-}
 
+  @IsOptional()
+  @IsBoolean()
+  allowNearbyDiscovery?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  preciseLocationWarning?: boolean;
+
+  @IsOptional()
+  @IsEnum(MessagePrivacy)
+  messagePrivacy?: MessagePrivacy;
+
+  @IsOptional()
+  @IsBoolean()
+  memoryReminders?: boolean;
+}

@@ -3,6 +3,7 @@ import MapKit
 import SwiftUI
 
 struct MapPreviewView: View {
+    @EnvironmentObject private var session: AppSession
     @StateObject private var locationManager = LocationManager()
     @State private var cameraPosition: MapCameraPosition = .region(
         MKCoordinateRegion(
@@ -170,7 +171,7 @@ struct MapPreviewView: View {
                 radiusKm: 1800
             )
             posts = nearby.isEmpty
-                ? try await APIClient.shared.publicFeed().filter { $0.latitude != nil && $0.longitude != nil }
+                ? try await APIClient.shared.publicFeed(token: session.accessToken).filter { $0.latitude != nil && $0.longitude != nil }
                 : nearby
             fitPosts()
         } catch {

@@ -1,5 +1,7 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  MessagePrivacy,
+  NotificationType,
   PostStatus,
   PostVisibility,
   Prisma,
@@ -7,6 +9,7 @@ import {
   UserDefaultPrivacy
 } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { UpdateMeDto } from './dto/update-me.dto';
 
 export type SafeUser = {
@@ -19,6 +22,10 @@ export type SafeUser = {
   country: string | null;
   city: string | null;
   defaultPrivacy: UserDefaultPrivacy;
+  allowNearbyDiscovery: boolean;
+  preciseLocationWarning: boolean;
+  messagePrivacy: MessagePrivacy;
+  memoryReminders: boolean;
   status: string;
   createdAt: Date;
   updatedAt: Date;
@@ -26,7 +33,10 @@ export type SafeUser = {
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notifications: NotificationsService
+  ) {}
 
   findById(id: string) {
     return this.prisma.user.findUnique({
@@ -63,7 +73,11 @@ export class UsersService {
         avatarUrl: dto.avatarUrl,
         country: dto.country,
         city: dto.city,
-        defaultPrivacy: dto.defaultPrivacy
+        defaultPrivacy: dto.defaultPrivacy,
+        allowNearbyDiscovery: dto.allowNearbyDiscovery,
+        preciseLocationWarning: dto.preciseLocationWarning,
+        messagePrivacy: dto.messagePrivacy,
+        memoryReminders: dto.memoryReminders
       } satisfies Prisma.UserUpdateInput
     });
 
@@ -110,10 +124,15 @@ export class UsersService {
   }
 
   async socialList(userId: string, kind: 'followers' | 'following' | 'mutuals') {
-    const [followerRows, followingRows] = await Promise.all([
+    const [followerRows, followingRows, blockRows] = await Promise.all([
       this.prisma.follow.findMany({ where: { followingId: userId }, select: { followerId: true } }),
-      this.prisma.follow.findMany({ where: { followerId: userId }, select: { followingId: true } })
+      this.prisma.follow.findMany({ where: { followerId: userId }, select: { followingId: true } }),
+      this.prisma.block.findMany({
+        where: { OR: [{ blockerId: userId }, { blockedId: userId }] },
+        select: { blockerId: true, blockedId: true }
+      })
     ]);
+    const blockedIds = new Set(blockRows.map((row) => row.blockerId === userId ? row.blockedId : row.blockerId));
     const followerIds = new Set(followerRows.map(({ followerId }) => followerId));
     const followingIds = new Set(followingRows.map(({ followingId }) => followingId));
     const ids = kind === 'followers'
@@ -122,7 +141,7 @@ export class UsersService {
         ? [...followingIds]
         : [...followingIds].filter((id) => followerIds.has(id));
     const users = await this.prisma.user.findMany({
-      where: { id: { in: ids }, status: 'active' },
+      where: { id: { in: ids.filter((id) => !blockedIds.has(id)) }, status: 'active' },
       select: { id: true, nickname: true, avatarUrl: true, bio: true, city: true }
     });
     return {
@@ -138,6 +157,15 @@ export class UsersService {
     if (userId === targetUserId) throw new BadRequestException('Cannot follow yourself');
     const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
     if (!target) throw new NotFoundException('User not found');
+    const blocked = await this.prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: userId, blockedId: targetUserId },
+          { blockerId: targetUserId, blockedId: userId }
+        ]
+      }
+    });
+    if (blocked) throw new ForbiddenException('Follow unavailable');
     const existing = await this.prisma.follow.findUnique({
       where: { followerId_followingId: { followerId: userId, followingId: targetUserId } }
     });
@@ -146,10 +174,26 @@ export class UsersService {
       return { following: false };
     }
     await this.prisma.follow.create({ data: { followerId: userId, followingId: targetUserId } });
+    await this.notifications.create({
+      recipientId: targetUserId,
+      actorId: userId,
+      type: NotificationType.follow,
+      title: '新粉丝',
+      body: '有人通过地点与回忆关注了你'
+    });
     return { following: true };
   }
 
   async publicProfile(viewerId: string, targetUserId: string) {
+    const blocked = await this.prisma.block.findFirst({
+      where: {
+        OR: [
+          { blockerId: viewerId, blockedId: targetUserId },
+          { blockerId: targetUserId, blockedId: viewerId }
+        ]
+      }
+    });
+    if (blocked) throw new ForbiddenException('Profile unavailable');
     const user = await this.prisma.user.findUnique({
       where: { id: targetUserId },
       select: { id: true, nickname: true, avatarUrl: true, bio: true, city: true, country: true }
@@ -164,7 +208,8 @@ export class UsersService {
         where: {
           userId: targetUserId,
           status: PostStatus.published,
-          visibility: PostVisibility.public
+          visibility: PostVisibility.public,
+          isSensitiveLocation: false
         },
         orderBy: { publishedAt: 'desc' },
         take: 100,
@@ -181,6 +226,28 @@ export class UsersService {
     return { user, stats, isFollowing: Boolean(relation), posts };
   }
 
+  async deleteAccount(userId: string) {
+    await this.prisma.$transaction([
+      this.prisma.post.updateMany({ where: { userId }, data: { status: PostStatus.deleted } }),
+      this.prisma.follow.deleteMany({ where: { OR: [{ followerId: userId }, { followingId: userId }] } }),
+      this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          email: `deleted-${userId}@here.invalid`,
+          phone: null,
+          nickname: '已注销用户',
+          avatarUrl: null,
+          bio: null,
+          city: null,
+          country: null,
+          passwordHash: null,
+          status: 'deleted'
+        }
+      })
+    ]);
+    return { deleted: true };
+  }
+
   toSafeUser(user: User): SafeUser {
     return {
       id: user.id,
@@ -192,6 +259,10 @@ export class UsersService {
       country: user.country,
       city: user.city,
       defaultPrivacy: user.defaultPrivacy,
+      allowNearbyDiscovery: user.allowNearbyDiscovery,
+      preciseLocationWarning: user.preciseLocationWarning,
+      messagePrivacy: user.messagePrivacy,
+      memoryReminders: user.memoryReminders,
       status: user.status,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt

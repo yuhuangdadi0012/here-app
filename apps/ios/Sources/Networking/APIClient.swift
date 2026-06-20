@@ -87,6 +87,8 @@ struct PostMedia: Decodable, Identifiable {
     let mediaType: String
     let originalUrl: String?
     let thumbnailUrl: String?
+    let hlsUrl: String?
+    let status: String?
 }
 
 struct ProfileStats: Decodable {
@@ -151,6 +153,21 @@ struct ConversationSummary: Decodable, Identifiable {
 
 struct ConversationCollection: Decodable { let items: [ConversationSummary] }
 
+struct NotificationItem: Decodable, Identifiable {
+    let id: UUID
+    let type: String
+    let title: String
+    let body: String
+    let isRead: Bool
+    let createdAt: String
+    let actor: PostUser?
+}
+
+struct NotificationCollection: Decodable {
+    let items: [NotificationItem]
+    let unreadCount: Int
+}
+
 struct FlexibleDouble: Codable, Hashable {
     let value: Double
 
@@ -209,16 +226,24 @@ actor APIClient {
         return try await request(components.url!, as: PlaceCollection.self).items
     }
 
-    func publicFeed() async throws -> [PostSummary] {
-        try await request(baseURL.appendingPathComponent("posts/feed"), as: PostCollection.self).items
+    func publicFeed(token: String? = nil) async throws -> [PostSummary] {
+        var request = URLRequest(url: baseURL.appendingPathComponent("posts/feed"))
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return try await self.request(request, as: PostCollection.self).items
     }
 
-    func nearbyPosts(latitude: Double, longitude: Double, radiusKm: Double = 200) async throws -> [PostSummary] {
+    func nearbyPosts(
+        latitude: Double,
+        longitude: Double,
+        radiusKm: Double = 200,
+        timeRange: String = "all"
+    ) async throws -> [PostSummary] {
         var components = URLComponents(url: baseURL.appendingPathComponent("posts/nearby"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
             URLQueryItem(name: "latitude", value: String(latitude)),
             URLQueryItem(name: "longitude", value: String(longitude)),
-            URLQueryItem(name: "radiusKm", value: String(radiusKm))
+            URLQueryItem(name: "radiusKm", value: String(radiusKm)),
+            URLQueryItem(name: "timeRange", value: timeRange)
         ]
         return try await request(components.url!, as: PostCollection.self).items
     }
@@ -274,6 +299,70 @@ actor APIClient {
         try await authorizedRequest(path: "posts/\(postId.uuidString)/share", token: token, method: "POST", as: ShareResult.self)
     }
 
+    func trackFeedEvent(token: String, postId: UUID, eventType: String, durationMs: Int? = nil) async throws {
+        var body: [String: Any] = ["eventType": eventType]
+        if let durationMs { body["durationMs"] = durationMs }
+        _ = try await authorizedAnyJSONRequest(
+            path: "posts/\(postId.uuidString)/events",
+            token: token,
+            method: "POST",
+            body: body,
+            as: EventReference.self
+        )
+    }
+
+    func notifications(token: String) async throws -> NotificationCollection {
+        try await authorizedRequest(path: "notifications", token: token, as: NotificationCollection.self)
+    }
+
+    func markNotificationsRead(token: String) async throws {
+        _ = try await authorizedRequest(path: "notifications/read-all", token: token, method: "PATCH", as: UpdatedResult.self)
+    }
+
+    func updateSettings(
+        token: String,
+        defaultPrivacy: String,
+        allowNearbyDiscovery: Bool,
+        preciseLocationWarning: Bool,
+        messagePrivacy: String,
+        memoryReminders: Bool
+    ) async throws -> UserProfile {
+        try await authorizedAnyJSONRequest(
+            path: "users/me",
+            token: token,
+            method: "PATCH",
+            body: [
+                "defaultPrivacy": defaultPrivacy,
+                "allowNearbyDiscovery": allowNearbyDiscovery,
+                "preciseLocationWarning": preciseLocationWarning,
+                "messagePrivacy": messagePrivacy,
+                "memoryReminders": memoryReminders
+            ],
+            as: UserProfile.self
+        )
+    }
+
+    func report(token: String, targetType: String, targetId: UUID, reason: String) async throws {
+        _ = try await authorizedAnyJSONRequest(
+            path: "safety/reports",
+            token: token,
+            method: "POST",
+            body: ["targetType": targetType, "targetId": targetId.uuidString, "reason": reason],
+            as: ReportReference.self
+        )
+    }
+
+    func toggleBlock(token: String, userId: UUID) async throws -> Bool {
+        let result = try await authorizedRequest(
+            path: "safety/blocks/\(userId.uuidString)", token: token, method: "POST", as: BlockResult.self
+        )
+        return result.blocked
+    }
+
+    func deleteAccount(token: String) async throws {
+        _ = try await authorizedRequest(path: "users/me", token: token, method: "DELETE", as: DeletedResult.self)
+    }
+
     func conversations(token: String) async throws -> [ConversationSummary] {
         try await authorizedRequest(path: "messages/conversations", token: token, as: ConversationCollection.self).items
     }
@@ -309,11 +398,21 @@ actor APIClient {
         return URL(string: path, relativeTo: baseURL.deletingLastPathComponent())?.absoluteURL
     }
 
+    nonisolated static func realtimeURL(token: String) -> URL? {
+        var components = URLComponents(url: baseURL.deletingLastPathComponent(), resolvingAgainstBaseURL: false)
+        let usesTLS = components?.scheme == "https"
+        components?.scheme = usesTLS ? "wss" : "ws"
+        components?.path = "/realtime"
+        components?.queryItems = [URLQueryItem(name: "token", value: token)]
+        return components?.url
+    }
+
     func createPost(
         token: String,
-        imageData: Data,
+        mediaData: Data,
         mimeType: String,
         fileName: String,
+        mediaType: String,
         description: String,
         visibility: String,
         placeId: UUID,
@@ -321,7 +420,7 @@ actor APIClient {
     ) async throws -> PostSummary {
         let boundary = "HereBoundary-\(UUID().uuidString)"
         var body = Data()
-        body.appendFormField("type", value: "photo", boundary: boundary)
+        body.appendFormField("type", value: mediaType, boundary: boundary)
         body.appendFormField("placeId", value: placeId.uuidString, boundary: boundary)
         body.appendFormField("description", value: description, boundary: boundary)
         body.appendFormField("visibility", value: visibility, boundary: boundary)
@@ -329,7 +428,7 @@ actor APIClient {
         body.append("--\(boundary)\r\n")
         body.append("Content-Disposition: form-data; name=\"media\"; filename=\"\(fileName)\"\r\n")
         body.append("Content-Type: \(mimeType)\r\n\r\n")
-        body.append(imageData)
+        body.append(mediaData)
         body.append("\r\n--\(boundary)--\r\n")
 
         var request = URLRequest(url: baseURL.appendingPathComponent("posts"))
@@ -374,6 +473,21 @@ actor APIClient {
         return try await self.request(request, as: type)
     }
 
+    private func authorizedAnyJSONRequest<T: Decodable>(
+        path: String,
+        token: String,
+        method: String,
+        body: [String: Any],
+        as type: T.Type
+    ) async throws -> T {
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return try await self.request(request, as: type)
+    }
+
     private func request<T: Decodable>(_ url: URL, as type: T.Type) async throws -> T {
         try await request(
             URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData),
@@ -398,6 +512,12 @@ actor APIClient {
         return try decoder.decode(type, from: data)
     }
 }
+
+private struct EventReference: Decodable { let id: UUID }
+private struct ReportReference: Decodable { let id: UUID }
+private struct BlockResult: Decodable { let blocked: Bool }
+private struct DeletedResult: Decodable { let deleted: Bool }
+private struct UpdatedResult: Decodable { let updated: Int }
 
 private struct ServerError: Decodable {
     let displayMessage: String

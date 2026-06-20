@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { UpdateMeDto } from './dto/update-me.dto';
@@ -54,5 +54,11 @@ export class UsersController {
   @UseGuards(JwtAuthGuard)
   async updateMe(@CurrentUser() user: SafeUser, @Body() dto: UpdateMeDto) {
     return this.usersService.updateProfile(user.id, dto);
+  }
+
+  @Delete('me')
+  @UseGuards(JwtAuthGuard)
+  deleteMe(@CurrentUser() user: SafeUser) {
+    return this.usersService.deleteAccount(user.id);
   }
 }

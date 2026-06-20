@@ -13,6 +13,10 @@ The local social MVP foundation is now in place:
 7. Recommendation, nearby and following feeds
 8. Likes, comments, follows and shares
 9. Conversations and direct messages
+10. Persisted notifications and user privacy settings
+11. Reports, blocks and account deletion
+12. Feed analytics and JWT-authenticated WebSocket delivery
+13. R2-compatible storage and Redis/FFmpeg video processing
 
 ## Endpoints
 
@@ -72,7 +76,11 @@ Header:
   "nickname": "New Name",
   "bio": "Shenzhen based",
   "city": "Shenzhen",
-  "defaultPrivacy": "private"
+  "defaultPrivacy": "private",
+  "allowNearbyDiscovery": true,
+  "preciseLocationWarning": true,
+  "messagePrivacy": "following",
+  "memoryReminders": true
 }
 ```
 
@@ -88,20 +96,22 @@ Header:
 
 ### Posts
 
+`DELETE /api/users/me` anonymizes the account and removes its content from distribution.
+
 `POST /api/posts` requires a bearer token and `multipart/form-data`:
 
-- `media`: JPEG, PNG, HEIC, HEIF or WebP image, maximum 15 MB
+- `media`: supported image or MP4/MOV video, maximum 100 MB
 - `placeId`: UUID of an existing place
 - `description`: memory text
 - `visibility`: `private` or `public`
 - `shotAt`: ISO-8601 date for the memory
-- `type`: currently `photo`
+- `type`: `photo` or `video`
 
 `GET /api/posts/mine` returns up to 500 of the signed-in user's posts for profile-map rendering, including private and moderation states.
 
 `GET /api/posts/feed` returns heat-ranked reviewed public posts.
 
-`GET /api/posts/nearby?latitude=31.2304&longitude=121.4737&radiusKm=200`
+`GET /api/posts/nearby?latitude=31.2304&longitude=121.4737&radiusKm=10&timeRange=week`
 
 `GET /api/posts/following` requires a bearer token.
 
@@ -112,6 +122,8 @@ Header:
 `POST /api/posts/:id/comments` accepts `{ "text": "..." }`.
 
 `POST /api/posts/:id/share` records a share.
+
+`POST /api/posts/:id/events` records recommendation impressions and engagement events.
 
 Private posts publish immediately; public posts enter `pending_review`.
 
@@ -124,6 +136,16 @@ All message endpoints require a bearer token:
 - `GET /api/messages/conversations/:id`
 - `POST /api/messages/conversations/:id` accepts text, a shared `postId`, or both
 
+Realtime clients connect to `/realtime?token=<accessToken>` using WebSocket.
+
+### Notifications and safety
+
+- `GET /api/notifications`
+- `PATCH /api/notifications/read-all`
+- `POST /api/safety/reports`
+- `GET /api/safety/blocks`
+- `POST /api/safety/blocks/:userId`
+
 ### Moderation
 
 The following endpoints require a bearer token whose email appears in `ADMIN_EMAILS`:
@@ -134,7 +156,7 @@ The following endpoints require a bearer token whose email appears in `ADMIN_EMA
 
 The admin console stores its token in tab-scoped `sessionStorage`; closing the tab clears the browser session.
 
-Local development media is stored under `uploads/` and served from `/uploads/:fileName`. Production will replace this with object storage.
+Local media is stored under `uploads/`. When Cloudflare R2 variables are configured, originals and FFmpeg derivatives are stored in R2; videos are processed through BullMQ/Redis into thumbnails and HLS playlists.
 
 The deterministic local social and province-level map dataset is documented in `docs/test-data.md`.
 
@@ -149,6 +171,8 @@ SQL migrations:
 `apps/api/prisma/migrations/0001_init/migration.sql`
 
 `apps/api/prisma/migrations/0002_social_interactions/migration.sql`
+
+`apps/api/prisma/migrations/20260619164401_launch_capabilities/migration.sql`
 
 ## Notes
 

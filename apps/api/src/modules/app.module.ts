@@ -3,9 +3,12 @@ import { ConfigModule } from '@nestjs/config';
 import { AuthModule } from './auth/auth.module';
 import { HealthController } from './health/health.controller';
 import { MessagesModule } from './messages/messages.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { PlacesModule } from './places/places.module';
 import { PostsModule } from './posts/posts.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { RealtimeModule } from './realtime/realtime.module';
+import { SafetyModule } from './safety/safety.module';
 import { TokenModule } from './token/token.module';
 import { UsersModule } from './users/users.module';
 
@@ -15,12 +18,15 @@ import { UsersModule } from './users/users.module';
       isGlobal: true
     }),
     PrismaModule,
+    RealtimeModule,
     TokenModule,
     AuthModule,
     UsersModule,
     PlacesModule,
     PostsModule,
-    MessagesModule
+    MessagesModule,
+    NotificationsModule,
+    SafetyModule
   ],
   controllers: [HealthController]
 })

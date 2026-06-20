@@ -1,6 +1,7 @@
 import {
   MediaStatus,
   MediaType,
+  NotificationType,
   PlaceType,
   PostStatus,
   PostType,
@@ -450,6 +451,30 @@ async function seedSocialInteractions(currentUserId: string, socialUserIds: stri
   }
 }
 
+async function seedNotifications(currentUserId: string, socialUserIds: string[]) {
+  const samples = [
+    { type: NotificationType.like, title: '收到新的赞', body: '陈小路赞了你在上海留下的回忆', actorId: socialUserIds[0] },
+    { type: NotificationType.comment, title: '收到新评论', body: '川川：这个地方我也去过', actorId: socialUserIds[1] },
+    { type: NotificationType.follow, title: '新粉丝', body: '阿宁看海关注了你', actorId: socialUserIds[2] },
+    { type: NotificationType.system, title: '地图已更新', body: '你的全国回忆地图已经整理完成', actorId: null }
+  ];
+  for (const [index, sample] of samples.entries()) {
+    const id = deterministicId('63000000', index + 1);
+    await prisma.notification.upsert({
+      where: { id },
+      update: sample,
+      create: {
+        id,
+        recipientId: currentUserId,
+        postId: index < 2 ? deterministicId('40000000', index + 1) : null,
+        ...sample,
+        isRead: index > 1,
+        createdAt: new Date(Date.UTC(2026, 5, 19, 12 + index, 0, 0))
+      }
+    });
+  }
+}
+
 function deterministicId(prefix: string, sequence: number) {
   return `${prefix}-0000-4000-8000-${String(sequence).padStart(12, '0')}`;
 }
@@ -547,6 +572,7 @@ async function main() {
   const hasVideo = createSeedVideo();
   await seedSocialPosts(socialUsers.map(({ id }) => id), hasVideo);
   await seedSocialInteractions(currentUser.id, socialUsers.map(({ id }) => id));
+  await seedNotifications(currentUser.id, socialUsers.map(({ id }) => id));
   console.log(`Seeded ${provincePlaces.length} province-level memories and ${socialUsers.length} social test accounts.`);
 }
 

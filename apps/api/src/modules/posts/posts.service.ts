@@ -1,74 +1,94 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { MediaStatus, MediaType, PostStatus, PostVisibility, Prisma } from '@prisma/client';
+import {
+  FeedEventType,
+  MediaStatus,
+  MediaType,
+  NotificationType,
+  PostStatus,
+  PostType,
+  PostVisibility,
+  Prisma
+} from '@prisma/client';
 import { randomUUID } from 'node:crypto';
-import { mkdir, unlink, writeFile } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+import { extname } from 'node:path';
+import { MediaProcessingService } from '../media/media-processing.service';
+import { MediaStorageService } from '../media/media-storage.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { SafetyService } from '../safety/safety.service';
 import { CreatePostDto } from './dto/create-post.dto';
+import { FeedEventDto } from './dto/feed-event.dto';
 
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/heic', 'image/heif', 'image/webp']);
+const VIDEO_MIME_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/x-m4v']);
 
 const postInclude = {
   user: { select: { id: true, nickname: true, avatarUrl: true } },
   place: { select: { id: true, name: true, province: true, city: true, district: true } },
   mediaAssets: {
     where: { status: MediaStatus.ready },
-    select: { id: true, mediaType: true, originalUrl: true, thumbnailUrl: true }
+    select: { id: true, mediaType: true, originalUrl: true, thumbnailUrl: true, hlsUrl: true, status: true }
   }
 } satisfies Prisma.PostInclude;
 
 @Injectable()
 export class PostsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: MediaStorageService,
+    private readonly mediaProcessing: MediaProcessingService,
+    private readonly notifications: NotificationsService,
+    private readonly safety: SafetyService
+  ) {}
 
   async create(userId: string, dto: CreatePostDto, file?: Express.Multer.File) {
-    if (!file) throw new BadRequestException('A photo is required');
-    if (!IMAGE_MIME_TYPES.has(file.mimetype)) {
-      throw new BadRequestException('Unsupported image format');
-    }
+    if (!file) throw new BadRequestException('A photo or video is required');
+    const isVideo = VIDEO_MIME_TYPES.has(file.mimetype);
+    if (!IMAGE_MIME_TYPES.has(file.mimetype) && !isVideo) throw new BadRequestException('Unsupported media format');
 
     const place = await this.prisma.place.findUnique({ where: { id: dto.placeId } });
     if (!place) throw new NotFoundException('Place not found');
-
-    const uploadDirectory = process.env.UPLOAD_DIR ?? join(process.cwd(), 'uploads');
     const extension = this.safeExtension(file);
-    const fileName = `${randomUUID()}${extension}`;
-    const filePath = join(uploadDirectory, fileName);
-    await mkdir(uploadDirectory, { recursive: true });
-    await writeFile(filePath, file.buffer);
-
-    try {
-      const isPrivate = dto.visibility === PostVisibility.private;
-      return await this.prisma.post.create({
-        data: {
-          userId,
-          type: dto.type,
-          title: dto.title?.trim(),
-          description: dto.description?.trim(),
-          visibility: dto.visibility,
-          placeId: dto.placeId,
-          latitude: place.latitude,
-          longitude: place.longitude,
-          geohash: place.geohash,
-          shotAt: dto.shotAt ? new Date(dto.shotAt) : new Date(),
-          status: isPrivate ? PostStatus.published : PostStatus.pending_review,
-          publishedAt: isPrivate ? new Date() : null,
-          mediaAssets: {
-            create: {
-              userId,
-              mediaType: MediaType.image,
-              originalUrl: `/uploads/${fileName}`,
-              sizeBytes: file.size,
-              status: MediaStatus.ready
-            }
+    const key = `originals/${userId}/${randomUUID()}${extension}`;
+    const stored = await this.storage.storeBuffer(key, file.buffer, file.mimetype);
+    const isPrivate = dto.visibility === PostVisibility.private;
+    const isSensitiveLocation = place.isSensitive;
+    const latitude = isSensitiveLocation && !isPrivate ? Number(Number(place.latitude).toFixed(2)) : place.latitude;
+    const longitude = isSensitiveLocation && !isPrivate ? Number(Number(place.longitude).toFixed(2)) : place.longitude;
+    const post = await this.prisma.post.create({
+      data: {
+        userId,
+        type: isVideo ? PostType.video : PostType.photo,
+        title: dto.title?.trim(),
+        description: dto.description?.trim(),
+        visibility: dto.visibility,
+        placeId: dto.placeId,
+        latitude,
+        longitude,
+        geohash: isSensitiveLocation && !isPrivate ? null : place.geohash,
+        isSensitiveLocation,
+        locationPrecision: isSensitiveLocation && !isPrivate ? 2 : 7,
+        shotAt: dto.shotAt ? new Date(dto.shotAt) : new Date(),
+        status: isPrivate ? PostStatus.published : PostStatus.pending_review,
+        publishedAt: isPrivate ? new Date() : null,
+        mediaAssets: {
+          create: {
+            userId,
+            mediaType: isVideo ? MediaType.video : MediaType.image,
+            originalUrl: stored.url,
+            storageKey: stored.key,
+            sizeBytes: file.size,
+            status: isVideo ? MediaStatus.processing : MediaStatus.ready
           }
-        },
-        include: postInclude
-      });
-    } catch (error) {
-      await unlink(filePath).catch(() => undefined);
-      throw error;
+        }
+      },
+      include: postInclude
+    });
+    if (isVideo) {
+      const asset = await this.prisma.mediaAsset.findFirstOrThrow({ where: { postId: post.id } });
+      await this.mediaProcessing.enqueue({ assetId: asset.id, originalUrl: stored.url });
     }
+    return post;
   }
 
   async mine(userId: string) {
@@ -81,9 +101,15 @@ export class PostsService {
     return { items };
   }
 
-  async publicFeed() {
+  async publicFeed(viewerId?: string) {
+    const blockedIds = viewerId ? await this.safety.blockedIds(viewerId) : [];
     const candidates = await this.prisma.post.findMany({
-      where: { status: PostStatus.published, visibility: PostVisibility.public },
+      where: {
+        status: PostStatus.published,
+        visibility: PostVisibility.public,
+        userId: blockedIds.length ? { notIn: blockedIds } : undefined,
+        user: { status: 'active' }
+      },
       orderBy: { publishedAt: 'desc' },
       take: 150,
       include: postInclude
@@ -95,11 +121,20 @@ export class PostsService {
     return { items };
   }
 
-  async nearby(latitude: number, longitude: number, radiusKm: number) {
+  async nearby(
+    latitude: number,
+    longitude: number,
+    radiusKm: number,
+    timeRange: 'moment' | 'today' | 'week' | 'month' | 'all'
+  ) {
+    const shotAfter = this.shotAfter(timeRange);
     const candidates = await this.prisma.post.findMany({
       where: {
         status: PostStatus.published,
         visibility: PostVisibility.public,
+        isSensitiveLocation: false,
+        shotAt: shotAfter ? { gte: shotAfter } : undefined,
+        user: { status: 'active', allowNearbyDiscovery: true },
         latitude: { not: null },
         longitude: { not: null }
       },
@@ -124,13 +159,13 @@ export class PostsService {
   }
 
   async followingFeed(userId: string) {
-    const follows = await this.prisma.follow.findMany({
+    const [follows, blockedIds] = await Promise.all([this.prisma.follow.findMany({
       where: { followerId: userId },
       select: { followingId: true }
-    });
+    }), this.safety.blockedIds(userId)]);
     const items = await this.prisma.post.findMany({
       where: {
-        userId: { in: follows.map(({ followingId }) => followingId) },
+        userId: { in: follows.map(({ followingId }) => followingId).filter((id) => !blockedIds.includes(id)) },
         status: PostStatus.published,
         visibility: PostVisibility.public
       },
@@ -165,6 +200,15 @@ export class PostsService {
         where: { id: postId },
         data: { likeCount: { increment: 1 } }
       });
+      await transaction.feedEvent.create({ data: { userId, postId, eventType: FeedEventType.like } });
+      await this.notifications.create({
+        recipientId: post.userId,
+        actorId: userId,
+        postId,
+        type: NotificationType.like,
+        title: '收到新的赞',
+        body: '有人赞了你留在这个地点的内容'
+      });
       return { liked: true, likeCount: updated.likeCount };
     });
   }
@@ -193,11 +237,20 @@ export class PostsService {
         where: { id: postId },
         data: { commentCount: { increment: 1 } }
       });
+      await transaction.feedEvent.create({ data: { userId, postId, eventType: FeedEventType.comment } });
+      await this.notifications.create({
+        recipientId: post.userId,
+        actorId: userId,
+        postId,
+        type: NotificationType.comment,
+        title: '收到新评论',
+        body: text.trim().slice(0, 80)
+      });
       return comment;
     });
   }
 
-  async registerShare(postId: string) {
+  async registerShare(userId: string, postId: string) {
     const post = await this.prisma.post.findFirst({
       where: { id: postId, status: PostStatus.published, visibility: PostVisibility.public }
     });
@@ -206,7 +259,28 @@ export class PostsService {
       where: { id: postId },
       data: { shareCount: { increment: 1 } }
     });
+    await this.prisma.feedEvent.create({ data: { userId, postId, eventType: FeedEventType.share } });
     return { shareCount: updated.shareCount };
+  }
+
+  async trackEvent(userId: string, postId: string, dto: FeedEventDto) {
+    const post = await this.prisma.post.findFirst({
+      where: { id: postId, status: PostStatus.published, visibility: PostVisibility.public }
+    });
+    if (!post) throw new NotFoundException('Public post not found');
+    const event = await this.prisma.feedEvent.create({
+      data: {
+        userId,
+        postId,
+        eventType: dto.eventType,
+        durationMs: dto.durationMs,
+        metadata: dto.metadata as Prisma.InputJsonValue | undefined
+      }
+    });
+    if (dto.eventType === FeedEventType.impression) {
+      await this.prisma.post.update({ where: { id: postId }, data: { viewCount: { increment: 1 } } });
+    }
+    return { id: event.id };
   }
 
   async pendingReview() {
@@ -225,18 +299,27 @@ export class PostsService {
       throw new NotFoundException('Pending post not found');
     }
 
-    return this.prisma.post.update({
+    const updated = await this.prisma.post.update({
       where: { id: postId },
       data: action === 'approve'
         ? { status: PostStatus.published, publishedAt: new Date() }
         : { status: PostStatus.rejected, publishedAt: null },
       include: postInclude
     });
+    await this.notifications.create({
+      recipientId: existingPost.userId,
+      postId,
+      type: NotificationType.moderation,
+      title: action === 'approve' ? '内容审核通过' : '内容未通过审核',
+      body: action === 'approve' ? '这段地点记忆已进入推荐和地图。' : '请检查内容后重新提交。'
+    });
+    return updated;
   }
 
   private safeExtension(file: Express.Multer.File) {
     const originalExtension = extname(file.originalname).toLowerCase();
-    if (/^\.(jpe?g|png|heic|heif|webp)$/.test(originalExtension)) return originalExtension;
+    if (/^\.(jpe?g|png|heic|heif|webp|mp4|mov|m4v)$/.test(originalExtension)) return originalExtension;
+    if (VIDEO_MIME_TYPES.has(file.mimetype)) return file.mimetype === 'video/quicktime' ? '.mov' : '.mp4';
     return file.mimetype === 'image/png' ? '.png' : '.jpg';
   }
 
@@ -253,5 +336,14 @@ export class PostsService {
       + Math.cos(radians(fromLatitude)) * Math.cos(radians(toLatitude))
       * Math.sin(longitudeDelta / 2) ** 2;
     return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  private shotAfter(range: 'moment' | 'today' | 'week' | 'month' | 'all') {
+    const now = new Date();
+    if (range === 'all') return null;
+    if (range === 'moment') return new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    if (range === 'today') return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    if (range === 'week') return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    return new Date(now.getFullYear(), now.getMonth() - 1, now.getDate());
   }
 }

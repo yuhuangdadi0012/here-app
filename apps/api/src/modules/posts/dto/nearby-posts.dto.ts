@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsNumber, IsOptional, Max, Min } from 'class-validator';
+import { IsIn, IsNumber, IsOptional, Max, Min } from 'class-validator';
 
 export class NearbyPostsDto {
   @Transform(({ value }) => Number(value))
@@ -20,4 +20,8 @@ export class NearbyPostsDto {
   @Min(1)
   @Max(5000)
   radiusKm = 100;
+
+  @IsOptional()
+  @IsIn(['moment', 'today', 'week', 'month', 'all'])
+  timeRange: 'moment' | 'today' | 'week' | 'month' | 'all' = 'all';
 }

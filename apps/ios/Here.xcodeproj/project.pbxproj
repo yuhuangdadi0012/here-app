@@ -18,6 +18,7 @@
 		8E8504A4959EAC8B88ECC764 /* HereApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DE7D7603E38095B647F839D /* HereApp.swift */; };
 		A6203DB9489E0A10D0078780 /* InboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3796A7DC9B538238E503FA7F /* InboxView.swift */; };
 		B0BE38B4A5DB36A512415BD5 /* FeedView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86A61087D29A7D6A585EE0CA /* FeedView.swift */; };
+		B1DE8CCB36EE0060D2CFA539 /* RealtimeMessagesClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C178C1821C7E662A616D48D /* RealtimeMessagesClient.swift */; };
 		FCA0D3001874708B8F7170FA /* AuthView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96D2B1AD40FAC6D87E3B9157 /* AuthView.swift */; };
 /* End PBXBuildFile section */
 
@@ -28,6 +29,7 @@
 		1DE7D7603E38095B647F839D /* HereApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HereApp.swift; sourceTree = "<group>"; };
 		2B9DE9CD5F56F462DD8B9E9C /* MapPreviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapPreviewView.swift; sourceTree = "<group>"; };
 		3796A7DC9B538238E503FA7F /* InboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InboxView.swift; sourceTree = "<group>"; };
+		3C178C1821C7E662A616D48D /* RealtimeMessagesClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RealtimeMessagesClient.swift; sourceTree = "<group>"; };
 		4D5CAA93DAFED374BA6C1C10 /* LocationManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationManager.swift; sourceTree = "<group>"; };
 		708716DA761D582AC56B1804 /* Here.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Here.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		86A61087D29A7D6A585EE0CA /* FeedView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedView.swift; sourceTree = "<group>"; };
@@ -50,6 +52,7 @@
 			isa = PBXGroup;
 			children = (
 				F9BFA8B83208E9B3BCC871D5 /* APIClient.swift */,
+				3C178C1821C7E662A616D48D /* RealtimeMessagesClient.swift */,
 			);
 			path = Networking;
 			sourceTree = "<group>";
@@ -163,6 +166,7 @@
 				0557C933AB9F5FA393F8E462 /* MapPreviewView.swift in Sources */,
 				17F0863039BC92BF041A0518 /* ProfileView.swift in Sources */,
 				72C90F8252A897FBAFB759E1 /* PublishView.swift in Sources */,
+				B1DE8CCB36EE0060D2CFA539 /* RealtimeMessagesClient.swift in Sources */,
 				756683053E5DB74BDAC29B24 /* RootView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

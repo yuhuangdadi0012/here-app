@@ -13,9 +13,11 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { SafeUser } from '../users/users.service';
 import { CreatePostDto } from './dto/create-post.dto';
 import { CreateCommentDto } from './dto/create-comment.dto';
+import { FeedEventDto } from './dto/feed-event.dto';
 import { NearbyPostsDto } from './dto/nearby-posts.dto';
 import { PostsService } from './posts.service';
 
@@ -24,13 +26,14 @@ export class PostsController {
   constructor(private readonly postsService: PostsService) {}
 
   @Get('feed')
-  feed() {
-    return this.postsService.publicFeed();
+  @UseGuards(OptionalJwtAuthGuard)
+  feed(@CurrentUser() user?: SafeUser) {
+    return this.postsService.publicFeed(user?.id);
   }
 
   @Get('nearby')
   nearby(@Query() query: NearbyPostsDto) {
-    return this.postsService.nearby(query.latitude, query.longitude, query.radiusKm);
+    return this.postsService.nearby(query.latitude, query.longitude, query.radiusKm, query.timeRange);
   }
 
   @Get('following')
@@ -62,8 +65,18 @@ export class PostsController {
 
   @Post(':id/share')
   @UseGuards(JwtAuthGuard)
-  share(@Param('id', ParseUUIDPipe) id: string) {
-    return this.postsService.registerShare(id);
+  share(@CurrentUser() user: SafeUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.postsService.registerShare(user.id, id);
+  }
+
+  @Post(':id/events')
+  @UseGuards(JwtAuthGuard)
+  event(
+    @CurrentUser() user: SafeUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: FeedEventDto
+  ) {
+    return this.postsService.trackEvent(user.id, id, dto);
   }
 
   @Get('mine')
@@ -74,7 +87,7 @@ export class PostsController {
 
   @Post()
   @UseGuards(JwtAuthGuard)
-  @UseInterceptors(FileInterceptor('media', { limits: { fileSize: 15 * 1024 * 1024 } }))
+  @UseInterceptors(FileInterceptor('media', { limits: { fileSize: 100 * 1024 * 1024 } }))
   create(
     @CurrentUser() user: SafeUser,
     @Body() dto: CreatePostDto,

@@ -35,7 +35,7 @@ export class AuthService {
 
   async login(dto: LoginDto) {
     const user = await this.usersService.findByEmail(dto.email);
-    if (!user?.passwordHash) {
+    if (!user?.passwordHash || user.status !== 'active') {
       throw new UnauthorizedException('Invalid credentials');
     }
 

@@ -12,6 +12,8 @@ struct FeedView: View {
     @State private var selectedChannel = FeedChannel.recommended
     @State private var nearbyMode = NearbyMode.map
     @State private var followingMode = FollowingMode.feed
+    @State private var nearbyRadiusKm = 10.0
+    @State private var nearbyTimeRange = "all"
     @State private var commentsPost: PostSummary?
     @State private var profileUser: PostUser?
     @State private var sharePost: PostSummary?
@@ -40,6 +42,8 @@ struct FeedView: View {
                 guard let coordinate = location?.coordinate else { return }
                 Task { await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude) }
             }
+            .onChange(of: nearbyRadiusKm) { _, _ in Task { await reloadNearby() } }
+            .onChange(of: nearbyTimeRange) { _, _ in Task { await reloadNearby() } }
             .sheet(item: $commentsPost) { post in
                 CommentsSheet(post: post)
                     .environmentObject(session)
@@ -79,10 +83,13 @@ struct FeedView: View {
             case .recommended:
                 immersiveFeed(posts: recommendedPosts)
             case .nearby:
-                if nearbyMode == .map {
-                    NearbyPostMap(posts: nearbyPosts) { detailPost = $0 }
-                } else {
-                    immersiveFeed(posts: nearbyPosts)
+                VStack(spacing: 0) {
+                    NearbyFilterBar(radiusKm: $nearbyRadiusKm, timeRange: $nearbyTimeRange)
+                    if nearbyMode == .map {
+                        NearbyPostMap(posts: nearbyPosts) { detailPost = $0 }
+                    } else {
+                        immersiveFeed(posts: nearbyPosts)
+                    }
                 }
             case .following:
                 if followingMode == .feed {
@@ -164,11 +171,12 @@ struct FeedView: View {
         let coordinate = locationManager.location?.coordinate
             ?? CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737)
         do {
-            async let recommended = APIClient.shared.publicFeed()
+            async let recommended = APIClient.shared.publicFeed(token: token)
             async let nearby = APIClient.shared.nearbyPosts(
                 latitude: coordinate.latitude,
                 longitude: coordinate.longitude,
-                radiusKm: 1800
+                radiusKm: nearbyRadiusKm,
+                timeRange: nearbyTimeRange
             )
             async let following = APIClient.shared.followingFeed(token: token)
             async let users = APIClient.shared.socialUsers(token: token, kind: "following")
@@ -187,15 +195,17 @@ struct FeedView: View {
         let loaded = (try? await APIClient.shared.nearbyPosts(
             latitude: latitude,
             longitude: longitude,
-            radiusKm: 1800
+            radiusKm: nearbyRadiusKm,
+            timeRange: nearbyTimeRange
         )) ?? []
-        if loaded.isEmpty {
-            nearbyPosts = (try? await APIClient.shared.publicFeed().filter {
-                $0.latitude != nil && $0.longitude != nil
-            }) ?? nearbyPosts
-        } else {
-            nearbyPosts = loaded
-        }
+        nearbyPosts = loaded
+    }
+
+    @MainActor
+    private func reloadNearby() async {
+        let coordinate = locationManager.location?.coordinate
+            ?? CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737)
+        await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude)
     }
 }
 
@@ -215,6 +225,49 @@ private enum FeedChannel: String, CaseIterable, Identifiable {
 
 private enum NearbyMode { case map, feed }
 private enum FollowingMode { case feed, list }
+
+private struct NearbyFilterBar: View {
+    @Binding var radiusKm: Double
+    @Binding var timeRange: String
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                Menu {
+                    Button("1 公里") { radiusKm = 1 }
+                    Button("10 公里") { radiusKm = 10 }
+                    Button("同城 50 公里") { radiusKm = 50 }
+                    Button("旅行发现 500 公里") { radiusKm = 500 }
+                } label: {
+                    Label(radiusTitle, systemImage: "location.circle.fill")
+                }
+                filter("此刻", value: "moment")
+                filter("今天", value: "today")
+                filter("本周", value: "week")
+                filter("全部回忆", value: "all")
+            }
+            .font(.caption.bold())
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .foregroundStyle(.white)
+        .background(.black.opacity(0.82))
+    }
+
+    private var radiusTitle: String {
+        if radiusKm < 2 { return "1km" }
+        if radiusKm < 20 { return "10km" }
+        if radiusKm < 100 { return "同城" }
+        return "旅行"
+    }
+
+    private func filter(_ title: String, value: String) -> some View {
+        Button(title) { timeRange = value }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(timeRange == value ? Color.teal : Color.white.opacity(0.14), in: Capsule())
+    }
+}
 
 private struct FeedChannelHeader: View {
     @Binding var selection: FeedChannel
@@ -283,6 +336,7 @@ struct ImmersivePostView: View {
     let onShare: () -> Void
     @State private var liked = false
     @State private var likeCount: Int
+    @State private var didTrackImpression = false
 
     init(post: PostSummary, onAvatar: @escaping () -> Void, onComments: @escaping () -> Void, onShare: @escaping () -> Void) {
         self.post = post
@@ -355,6 +409,11 @@ struct ImmersivePostView: View {
             .clipped()
         }
         .background(.black)
+        .task {
+            guard !didTrackImpression, let token = session.accessToken else { return }
+            didTrackImpression = true
+            try? await APIClient.shared.trackFeedEvent(token: token, postId: post.id, eventType: "impression")
+        }
     }
 
     @MainActor
@@ -374,7 +433,7 @@ private struct FeedMediaView: View {
 
     var body: some View {
         Group {
-            if media?.mediaType == "video", let url = APIClient.mediaURL(for: media?.originalUrl) {
+            if media?.mediaType == "video", let url = APIClient.mediaURL(for: media?.hlsUrl ?? media?.originalUrl) {
                 VideoPlayer(player: player)
                     .onAppear {
                         guard player == nil else { player?.play(); return }
@@ -595,38 +654,53 @@ struct PublicProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
     let userId: UUID
     @State private var profile: PublicProfile?
+    @State private var notice: String?
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            ZStack(alignment: .top) {
                 if let profile {
-                    VStack(spacing: 18) {
-                        Circle().fill(.teal.gradient).frame(width: 84, height: 84)
-                            .overlay { Text(String(profile.user.nickname.prefix(1))).font(.title).foregroundStyle(.white) }
-                        Text(profile.user.nickname).font(.title2.bold())
-                        Text(profile.user.bio ?? "").foregroundStyle(.secondary)
-                        HStack {
-                            ProfileMetric(value: profile.stats.followers, label: "粉丝")
-                            ProfileMetric(value: profile.stats.following, label: "关注")
-                            ProfileMetric(value: profile.stats.likes, label: "获赞")
+                    PublicMemoryMap(posts: profile.posts)
+                        .ignoresSafeArea(edges: .bottom)
+                    HStack(spacing: 14) {
+                        Circle().fill(.teal.gradient).frame(width: 64, height: 64)
+                            .overlay { Text(String(profile.user.nickname.prefix(1))).font(.title2).foregroundStyle(.white) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(profile.user.nickname).font(.headline)
+                            Text(profile.user.bio ?? "公开的此刻与回忆").font(.caption).lineLimit(2)
+                            HStack(spacing: 14) {
+                                Text("\(profile.stats.followers) 粉丝")
+                                Text("\(profile.posts.count) 地点内容")
+                                Text("\(profile.stats.likes) 获赞")
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                         }
+                        Spacer()
                         Button(profile.isFollowing ? "已关注" : "关注") { Task { await follow() } }
                             .buttonStyle(.borderedProminent).tint(.teal)
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 4) {
-                            ForEach(profile.posts) { post in
-                                AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
-                                    if let image = phase.image { image.resizable().scaledToFill() } else { Color.gray.opacity(0.2) }
-                                }
-                                .aspectRatio(0.8, contentMode: .fit).clipped()
-                            }
-                        }
                     }
-                    .padding()
-                } else { ProgressView().padding(60) }
+                    .padding(14)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .padding(12)
+                } else {
+                    ProgressView().padding(60)
+                }
             }
-            .navigationTitle("个人主页")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .navigationTitle("公开人生地图")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu {
+                        Button("举报用户", systemImage: "exclamationmark.bubble") { Task { await report() } }
+                        Button("拉黑用户", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { Task { await block() } }
+                    } label: { Image(systemName: "ellipsis") }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
             .task { await load() }
+            .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+                Button("知道了") { notice = nil }
+            } message: { Text(notice ?? "") }
         }
     }
 
@@ -639,6 +713,65 @@ struct PublicProfileSheet: View {
         guard let token = session.accessToken else { return }
         _ = try? await APIClient.shared.toggleFollow(token: token, userId: userId)
         await load()
+    }
+
+    @MainActor private func report() async {
+        guard let token = session.accessToken else { return }
+        if (try? await APIClient.shared.report(token: token, targetType: "user", targetId: userId, reason: "不当内容或行为")) != nil {
+            notice = "举报已提交，平台会进入审核流程。"
+        }
+    }
+
+    @MainActor private func block() async {
+        guard let token = session.accessToken else { return }
+        if (try? await APIClient.shared.toggleBlock(token: token, userId: userId)) == true {
+            notice = "已拉黑，对方内容和私信将不再出现。"
+        }
+    }
+}
+
+private struct PublicMemoryMap: View {
+    let posts: [PostSummary]
+
+    var body: some View {
+        Map(initialPosition: .region(region)) {
+            ForEach(posts) { post in
+                if let latitude = post.latitude?.value, let longitude = post.longitude?.value {
+                    Annotation(post.place?.name ?? "公开回忆", coordinate: .init(latitude: latitude, longitude: longitude)) {
+                        AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                            if let image = phase.image { image.resizable().scaledToFill() }
+                            else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
+                        }
+                        .frame(width: 52, height: 60)
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
+                        .overlay { RoundedRectangle(cornerRadius: 11).stroke(.white, lineWidth: 3) }
+                        .shadow(radius: 4, y: 2)
+                    }
+                }
+            }
+        }
+        .mapStyle(.standard(elevation: .realistic))
+    }
+
+    private var region: MKCoordinateRegion {
+        let coordinates = posts.compactMap { post -> CLLocationCoordinate2D? in
+            guard let latitude = post.latitude?.value, let longitude = post.longitude?.value else { return nil }
+            return .init(latitude: latitude, longitude: longitude)
+        }
+        guard !coordinates.isEmpty else {
+            return .init(center: .init(latitude: 35.8, longitude: 104.2), span: .init(latitudeDelta: 34, longitudeDelta: 48))
+        }
+        let latitudes = coordinates.map(\.latitude), longitudes = coordinates.map(\.longitude)
+        return .init(
+            center: .init(
+                latitude: ((latitudes.min() ?? 0) + (latitudes.max() ?? 0)) / 2,
+                longitude: ((longitudes.min() ?? 0) + (longitudes.max() ?? 0)) / 2
+            ),
+            span: .init(
+                latitudeDelta: max(2, ((latitudes.max() ?? 0) - (latitudes.min() ?? 0)) * 1.5),
+                longitudeDelta: max(2, ((longitudes.max() ?? 0) - (longitudes.min() ?? 0)) * 1.5)
+            )
+        )
     }
 }
 

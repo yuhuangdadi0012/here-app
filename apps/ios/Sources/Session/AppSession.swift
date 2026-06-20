@@ -8,6 +8,11 @@ struct UserProfile: Codable, Identifiable, Hashable {
     let avatarUrl: String?
     let bio: String?
     let city: String?
+    let defaultPrivacy: String?
+    let allowNearbyDiscovery: Bool?
+    let preciseLocationWarning: Bool?
+    let messagePrivacy: String?
+    let memoryReminders: Bool?
 }
 
 struct AuthResponse: Decodable {
@@ -50,6 +55,13 @@ final class AppSession: ObservableObject {
         UserDefaults.standard.removeObject(forKey: profileKey)
         accessToken = nil
         user = nil
+    }
+
+    func applyProfile(_ profile: UserProfile) {
+        user = profile
+        if let data = try? JSONEncoder().encode(profile) {
+            UserDefaults.standard.set(data, forKey: profileKey)
+        }
     }
 
     private func authenticate(_ operation: () async throws -> AuthResponse) async throws {

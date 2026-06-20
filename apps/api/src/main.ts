@@ -3,6 +3,8 @@ import { AppModule } from './modules/app.module';
 import { ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { join } from 'node:path';
+import { JwtService } from '@nestjs/jwt';
+import { RealtimeHub } from './modules/realtime/realtime.service';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
@@ -24,6 +26,7 @@ async function bootstrap() {
     })
   );
   await app.listen(process.env.PORT ? Number(process.env.PORT) : 3001);
+  app.get(RealtimeHub).attach(app.getHttpServer(), app.get(JwtService));
 }
 
 bootstrap();

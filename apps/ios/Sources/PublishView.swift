@@ -2,6 +2,7 @@ import MapKit
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 @MainActor
 struct PublishView: View {
@@ -10,8 +11,9 @@ struct PublishView: View {
     @State private var cameraPosition: MapCameraPosition = .region(
         MKCoordinateRegion(center: .init(latitude: 31.2304, longitude: 121.4737), span: .init(latitudeDelta: 0.12, longitudeDelta: 0.12))
     )
-    @State private var selectedPhoto: PhotosPickerItem?
-    @State private var imageData: Data?
+    @State private var selectedMedia: PhotosPickerItem?
+    @State private var mediaData: Data?
+    @State private var mediaKind = MediaKind.photo
     @State private var caption = ""
     @State private var visibility = "private"
     @State private var shotAt = Date()
@@ -51,7 +53,7 @@ struct PublishView: View {
                     Button { locationManager.requestLocation() } label: { Image(systemName: "location.fill") }
                 }
             }
-            .task(id: selectedPhoto) { await loadPhoto() }
+            .task(id: selectedMedia) { await loadMedia() }
             .task(id: placeQuery) { await searchPlaces() }
             .onChange(of: locationManager.location) { _, location in
                 guard let coordinate = location?.coordinate else { return }
@@ -117,14 +119,18 @@ struct PublishView: View {
 
     @MainActor
     private var publishPanel: some View {
-        let previewData = imageData
+        let previewData = mediaData
+        let previewKind = mediaKind
         return ScrollView {
             VStack(alignment: .leading, spacing: 13) {
                 HStack(spacing: 12) {
-                    PhotosPicker(selection: $selectedPhoto, matching: .images) {
+                    PhotosPicker(selection: $selectedMedia, matching: .any(of: [.images, .videos])) {
                         Group {
-                            if let previewData, let image = UIImage(data: previewData) {
+                            if previewKind == .photo, let previewData, let image = UIImage(data: previewData) {
                                 Image(uiImage: image).resizable().scaledToFill()
+                            } else if previewKind == .video, previewData != nil {
+                                LinearGradient(colors: [.black, .teal], startPoint: .top, endPoint: .bottom)
+                                    .overlay { Image(systemName: "play.rectangle.fill").font(.largeTitle).foregroundStyle(.white) }
                             } else {
                                 Color.teal.opacity(0.18)
                                     .overlay { Image(systemName: "photo.badge.plus").font(.title2) }
@@ -164,7 +170,7 @@ struct PublishView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.teal)
-                .disabled(imageData == nil || selectedPlace == nil || caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPublishing)
+                .disabled(mediaData == nil || selectedPlace == nil || caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPublishing)
             }
             .padding(15)
         }
@@ -182,11 +188,22 @@ struct PublishView: View {
         }
     }
 
-    private func loadPhoto() async {
-        guard let selectedPhoto,
-              let originalData = try? await selectedPhoto.loadTransferable(type: Data.self),
-              let image = UIImage(data: originalData) else { return }
-        imageData = image.hereUploadData()
+    private func loadMedia() async {
+        guard let selectedMedia,
+              let originalData = try? await selectedMedia.loadTransferable(type: Data.self) else { return }
+        let isVideo = selectedMedia.supportedContentTypes.contains { $0.conforms(to: .movie) }
+        if isVideo {
+            guard originalData.count <= 100 * 1024 * 1024 else {
+                notice = Notice(title: "视频太大", message: "首版支持 100MB 以内的短视频。")
+                self.selectedMedia = nil
+                return
+            }
+            mediaKind = .video
+            mediaData = originalData
+        } else if let image = UIImage(data: originalData) {
+            mediaKind = .photo
+            mediaData = image.hereUploadData()
+        }
     }
 
     private func searchPlaces() async {
@@ -204,15 +221,16 @@ struct PublishView: View {
     }
 
     private func publish() async {
-        guard let token = session.accessToken, let imageData, let selectedPlace else { return }
+        guard let token = session.accessToken, let mediaData, let selectedPlace else { return }
         isPublishing = true
         defer { isPublishing = false }
         do {
             let post = try await APIClient.shared.createPost(
                 token: token,
-                imageData: imageData,
-                mimeType: "image/jpeg",
-                fileName: "here-memory.jpg",
+                mediaData: mediaData,
+                mimeType: mediaKind == .video ? "video/mp4" : "image/jpeg",
+                fileName: mediaKind == .video ? "here-moment.mp4" : "here-memory.jpg",
+                mediaType: mediaKind.rawValue,
                 description: caption,
                 visibility: visibility,
                 placeId: selectedPlace.id,
@@ -220,7 +238,9 @@ struct PublishView: View {
             )
             notice = Notice(
                 title: "已经留在这里",
-                message: post.status == "pending_review" ? "公开内容已提交审核，拍摄日期会保留。" : "这段回忆目前仅你可见。"
+                message: post.status == "pending_review"
+                    ? "公开内容已提交审核，视频会在后台生成封面与流媒体版本。"
+                    : "这段回忆目前仅你可见。"
             )
             resetForm()
         } catch {
@@ -229,8 +249,9 @@ struct PublishView: View {
     }
 
     private func resetForm() {
-        selectedPhoto = nil
-        imageData = nil
+        selectedMedia = nil
+        mediaData = nil
+        mediaKind = .photo
         caption = ""
         placeQuery = ""
         places = []
@@ -243,6 +264,11 @@ struct PublishView: View {
         let id = UUID()
         let title: String
         let message: String
+    }
+
+    private enum MediaKind: String {
+        case photo
+        case video
     }
 }
 

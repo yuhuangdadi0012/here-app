@@ -558,7 +558,7 @@ private struct PeopleDiscoverySheet: View {
 
     @MainActor private func load() async {
         guard let token = session.accessToken else { return }
-        async let posts = APIClient.shared.publicFeed()
+        async let posts = APIClient.shared.publicFeed(token: token)
         async let following = APIClient.shared.socialUsers(token: token, kind: "following")
         let loadedPosts = (try? await posts) ?? []
         let loadedFollowing = (try? await following) ?? []
@@ -613,10 +613,11 @@ private struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var privateByDefault = true
     @State private var nearbyDiscovery = true
-    @State private var messageNotifications = true
+    @State private var messagePrivacy = "following"
     @State private var memoryReminders = true
     @State private var preciseLocationWarning = true
     @State private var notice: String?
+    @State private var showsDeleteConfirmation = false
 
     var body: some View {
         NavigationStack {
@@ -627,8 +628,13 @@ private struct SettingsView: View {
                     Toggle("精确地址发布前提醒", isOn: $preciseLocationWarning)
                     Button("黑名单与屏蔽") { notice = "当前测试环境暂无被屏蔽用户。" }
                 }
-                Section("通知") {
-                    Toggle("私信与分享通知", isOn: $messageNotifications)
+                Section("消息与提醒") {
+                    Picker("谁可以给我发私信", selection: $messagePrivacy) {
+                        Text("所有人").tag("everyone")
+                        Text("我关注的人").tag("following")
+                        Text("互相关注").tag("mutuals")
+                        Text("任何人都不可以").tag("nobody")
+                    }
                     Toggle("此刻与年度回忆提醒", isOn: $memoryReminders)
                 }
                 Section("内容与账号") {
@@ -639,6 +645,7 @@ private struct SettingsView: View {
                     LabeledContent("版本", value: "0.1.0")
                 }
                 Section {
+                    Button("注销账号", role: .destructive) { showsDeleteConfirmation = true }
                     Button("退出登录", role: .destructive) {
                         dismiss()
                         session.logout()
@@ -646,10 +653,54 @@ private struct SettingsView: View {
                 }
             }
             .navigationTitle("设置")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("保存") { Task { await save() } } } }
+            .task { loadSettings() }
             .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
                 Button("知道了") { notice = nil }
             } message: { Text(notice ?? "") }
+            .confirmationDialog("确定注销 Here 账号？", isPresented: $showsDeleteConfirmation, titleVisibility: .visible) {
+                Button("永久注销账号", role: .destructive) { Task { await deleteAccount() } }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("账号资料会匿名化，发布内容会下架。此操作不可撤销。")
+            }
+        }
+    }
+
+    private func loadSettings() {
+        privateByDefault = session.user?.defaultPrivacy != "public"
+        nearbyDiscovery = session.user?.allowNearbyDiscovery ?? true
+        preciseLocationWarning = session.user?.preciseLocationWarning ?? true
+        messagePrivacy = session.user?.messagePrivacy ?? "following"
+        memoryReminders = session.user?.memoryReminders ?? true
+    }
+
+    @MainActor private func save() async {
+        guard let token = session.accessToken else { return }
+        do {
+            let profile = try await APIClient.shared.updateSettings(
+                token: token,
+                defaultPrivacy: privateByDefault ? "private" : "public",
+                allowNearbyDiscovery: nearbyDiscovery,
+                preciseLocationWarning: preciseLocationWarning,
+                messagePrivacy: messagePrivacy,
+                memoryReminders: memoryReminders
+            )
+            session.applyProfile(profile)
+            dismiss()
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    @MainActor private func deleteAccount() async {
+        guard let token = session.accessToken else { return }
+        do {
+            try await APIClient.shared.deleteAccount(token: token)
+            dismiss()
+            session.logout()
+        } catch {
+            notice = error.localizedDescription
         }
     }
 }
@@ -700,32 +751,34 @@ private struct ProfileIdentityHeader: View {
     let onStat: (SocialKind) -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 18) {
-            VStack(spacing: 4) {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [.teal, Color(red: 0.94, green: 0.48, blue: 0.22)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+        HStack(alignment: .center, spacing: 12) {
+            Circle()
+                .fill(
+                    LinearGradient(
+                        colors: [.teal, Color(red: 0.94, green: 0.48, blue: 0.22)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
                     )
-                    .frame(width: 72, height: 72)
-                    .overlay {
-                        Text(String(user?.nickname.prefix(1) ?? "H"))
-                            .font(.title.bold())
-                            .foregroundStyle(.white)
-                    }
+                )
+                .frame(width: 70, height: 70)
+                .overlay {
+                    Text(String(user?.nickname.prefix(1) ?? "H"))
+                        .font(.title.bold())
+                        .foregroundStyle(.white)
+                }
+
+            VStack(alignment: .leading, spacing: 4) {
                 Text("ID \(user?.id.uuidString.prefix(8).lowercased() ?? "new-user")")
                     .font(.system(size: 9, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Text(user?.nickname ?? "Here 用户")
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .lineLimit(1)
             }
+            .frame(width: 86, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 0) {
                     ProfileStat(value: stats.followers, label: "粉丝") { onStat(.followers) }
                     ProfileStat(value: stats.following, label: "关注") { onStat(.following) }
@@ -738,7 +791,7 @@ private struct ProfileIdentityHeader: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
         .foregroundStyle(.primary)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay {

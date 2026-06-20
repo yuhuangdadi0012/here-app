@@ -49,8 +49,9 @@ export class PostsController {
   }
 
   @Get(':id/comments')
-  comments(@Param('id', ParseUUIDPipe) id: string) {
-    return this.postsService.comments(id);
+  @UseGuards(OptionalJwtAuthGuard)
+  comments(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user?: SafeUser) {
+    return this.postsService.comments(id, user?.id);
   }
 
   @Post(':id/comments')
@@ -60,7 +61,13 @@ export class PostsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: CreateCommentDto
   ) {
-    return this.postsService.addComment(user.id, id, dto.text);
+    return this.postsService.addComment(user.id, id, dto.text, dto.parentId);
+  }
+
+  @Post('comments/:id/like')
+  @UseGuards(JwtAuthGuard)
+  likeComment(@CurrentUser() user: SafeUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.postsService.toggleCommentLike(user.id, id);
   }
 
   @Post(':id/share')

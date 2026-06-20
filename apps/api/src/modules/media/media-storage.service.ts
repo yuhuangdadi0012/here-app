@@ -2,14 +2,14 @@ import { PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Injectable } from '@nestjs/common';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 @Injectable()
 export class MediaStorageService {
   private readonly bucket = process.env.R2_BUCKET ?? process.env.CLOUDFLARE_R2_BUCKET;
   private readonly publicBaseUrl = (process.env.R2_PUBLIC_BASE_URL ?? process.env.CLOUDFLARE_R2_PUBLIC_BASE_URL)?.replace(/\/$/, '');
   private readonly client = this.createClient();
-  private readonly uploadDirectory = process.env.UPLOAD_DIR ?? join(process.cwd(), 'uploads');
+  private readonly uploadDirectory = process.env.UPLOAD_DIR ?? resolve(__dirname, '../../../../../uploads');
 
   get usesR2() {
     return Boolean(this.client && this.bucket && this.publicBaseUrl);

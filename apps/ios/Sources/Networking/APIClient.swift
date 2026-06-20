@@ -119,10 +119,20 @@ struct CommentItem: Decodable, Identifiable {
     let id: UUID
     let text: String
     let createdAt: String
+    let parentId: UUID?
+    let likeCount: Int
+    let liked: Bool
+    let user: PostUser
+    let parent: CommentParent?
+}
+
+struct CommentParent: Decodable {
+    let id: UUID
     let user: PostUser
 }
 
 struct CommentCollection: Decodable { let items: [CommentItem] }
+struct CommentLikeResult: Decodable { let liked: Bool; let likeCount: Int }
 
 struct PublicProfile: Decodable {
     let user: SocialUser
@@ -282,16 +292,30 @@ actor APIClient {
         try await authorizedRequest(path: "posts/\(postId.uuidString)/like", token: token, method: "POST", as: LikeResult.self)
     }
 
-    func comments(postId: UUID) async throws -> [CommentItem] {
-        try await request(baseURL.appendingPathComponent("posts/\(postId.uuidString)/comments"), as: CommentCollection.self).items
+    func comments(postId: UUID, token: String? = nil) async throws -> [CommentItem] {
+        var request = URLRequest(url: baseURL.appendingPathComponent("posts/\(postId.uuidString)/comments"))
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return try await self.request(request, as: CommentCollection.self).items
     }
 
-    func addComment(token: String, postId: UUID, text: String) async throws -> CommentItem {
-        try await authorizedJSONRequest(
+    func addComment(token: String, postId: UUID, text: String, parentId: UUID? = nil) async throws -> CommentItem {
+        var body: [String: Any] = ["text": text]
+        if let parentId { body["parentId"] = parentId.uuidString }
+        return try await authorizedAnyJSONRequest(
             path: "posts/\(postId.uuidString)/comments",
             token: token,
-            body: ["text": text],
+            method: "POST",
+            body: body,
             as: CommentItem.self
+        )
+    }
+
+    func toggleCommentLike(token: String, commentId: UUID) async throws -> CommentLikeResult {
+        try await authorizedRequest(
+            path: "posts/comments/\(commentId.uuidString)/like",
+            token: token,
+            method: "POST",
+            as: CommentLikeResult.self
         )
     }
 

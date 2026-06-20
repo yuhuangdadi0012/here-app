@@ -136,6 +136,7 @@ model User {
   createdPlaces           Place[]              @relation("place_creator")
   postLikes               PostLike[]
   comments                Comment[]
+  commentLikes            CommentLike[]
   conversationMemberships ConversationMember[]
   sentMessages            Message[]            @relation("message_sender")
   blocksInitiated         Block[]              @relation("blocker")
@@ -272,16 +273,35 @@ model PostLike {
 }
 
 model Comment {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  postId    String   @map("post_id") @db.Uuid
+  id        String        @id @default(uuid()) @db.Uuid
+  userId    String        @map("user_id") @db.Uuid
+  postId    String        @map("post_id") @db.Uuid
+  parentId  String?       @map("parent_id") @db.Uuid
   text      String
-  createdAt DateTime @default(now()) @map("created_at")
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  likeCount Int           @default(0) @map("like_count")
+  createdAt DateTime      @default(now()) @map("created_at")
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  parent    Comment?      @relation("comment_replies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies   Comment[]     @relation("comment_replies")
+  likes     CommentLike[]
 
   @@index([postId, createdAt])
+  @@index([parentId])
   @@map("comments")
+}
+
+model CommentLike {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  commentId String   @map("comment_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  comment   Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, commentId])
+  @@index([commentId])
+  @@map("comment_likes")
 }
 
 model Conversation {

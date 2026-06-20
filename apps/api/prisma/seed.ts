@@ -6,7 +6,8 @@ import {
   PostStatus,
   PostType,
   PostVisibility,
-  PrismaClient
+  PrismaClient,
+  UserStatus
 } from '@prisma/client';
 import { hash } from 'bcrypt';
 import { execFileSync } from 'node:child_process';
@@ -80,10 +81,18 @@ const legacyPlaces = [
 ];
 
 const testUsers = [
-  { id: '30000000-0000-4000-8000-000000000002', email: 'traveler.chen@here.local', nickname: '陈小路', city: '上海市', bio: '周末出发，把城市留在地图上。' },
-  { id: '30000000-0000-4000-8000-000000000003', email: 'sichuan.girl@here.local', nickname: '川川', city: '成都市', bio: '爱山，也爱一碗热腾腾的小面。' },
-  { id: '30000000-0000-4000-8000-000000000004', email: 'coast.ning@here.local', nickname: '阿宁看海', city: '厦门市', bio: '沿着海岸线收集日落。' },
-  { id: '30000000-0000-4000-8000-000000000005', email: 'north.zhou@here.local', nickname: '北方小周', city: '哈尔滨市', bio: '从北方出发，慢慢走遍中国。' }
+  { id: '30000000-0000-4000-8000-000000000002', email: 'traveler.chen@here.local', nickname: '陈小路', city: '上海市', bio: '周末出发，把城市留在地图上。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=chen' },
+  { id: '30000000-0000-4000-8000-000000000003', email: 'sichuan.girl@here.local', nickname: '川川', city: '成都市', bio: '爱山，也爱一碗热腾腾的小面。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=chuan' },
+  { id: '30000000-0000-4000-8000-000000000004', email: 'coast.ning@here.local', nickname: '阿宁看海', city: '厦门市', bio: '沿着海岸线收集日落。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=ning' },
+  { id: '30000000-0000-4000-8000-000000000005', email: 'north.zhou@here.local', nickname: '北方小周', city: '哈尔滨市', bio: '从北方出发，慢慢走遍中国。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=zhou' },
+  { id: '30000000-0000-4000-8000-000000000006', email: 'hangzhou.mumu@here.local', nickname: '木木在杭州', city: '杭州市', bio: '西湖边散步，也记录雨后的街道。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=mumu' },
+  { id: '30000000-0000-4000-8000-000000000007', email: 'xian.ayan@here.local', nickname: '阿言向西', city: '西安市', bio: '城墙、落日和西北公路。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=ayan' },
+  { id: '30000000-0000-4000-8000-000000000008', email: 'yunnan.orange@here.local', nickname: '橙子去云南', city: '昆明市', bio: '把四季如春装进每一段回忆。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=orange' },
+  { id: '30000000-0000-4000-8000-000000000009', email: 'beijing.aqi@here.local', nickname: '北京阿琪', city: '北京市', bio: '胡同里的咖啡和凌晨的长安街。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=aqi' },
+  { id: '30000000-0000-4000-8000-000000000010', email: 'guangzhou.ming@here.local', nickname: '明仔叹世界', city: '广州市', bio: '认真吃饭，也认真看看世界。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=ming' },
+  { id: '30000000-0000-4000-8000-000000000011', email: 'qingdao.ran@here.local', nickname: '冉冉看海', city: '青岛市', bio: '海风到过的地方都有故事。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=ran' },
+  { id: '30000000-0000-4000-8000-000000000012', email: 'changsha.xiaoyu@here.local', nickname: '小雨吃长沙', city: '长沙市', bio: '烟火气是城市最好的滤镜。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=xiaoyu' },
+  { id: '30000000-0000-4000-8000-000000000013', email: 'lhasa.feng@here.local', nickname: '风从拉萨来', city: '拉萨市', bio: '慢一点，去看云和远山。', avatarUrl: 'https://api.dicebear.com/9.x/notionists/png?seed=feng' }
 ];
 
 async function upsertPlaces() {
@@ -134,7 +143,8 @@ async function upsertUsers() {
       nickname: 'Here测试员',
       bio: '把去过的地方，慢慢留成一张地图。',
       country: '中国',
-      city: '北京市'
+      city: '北京市',
+      status: UserStatus.active
     },
     create: {
       id: '30000000-0000-4000-8000-000000000001',
@@ -154,8 +164,10 @@ async function upsertUsers() {
       update: {
         nickname: user.nickname,
         bio: user.bio,
+        avatarUrl: user.avatarUrl,
         country: '中国',
-        city: user.city
+        city: user.city,
+        status: UserStatus.active
       },
       create: {
         ...user,
@@ -169,18 +181,13 @@ async function upsertUsers() {
 }
 
 async function seedRelationships(currentUserId: string, socialUserIds: string[]) {
-  const pairs = [
-    [currentUserId, socialUserIds[0]],
-    [currentUserId, socialUserIds[1]],
-    [currentUserId, socialUserIds[2]],
-    [socialUserIds[0], currentUserId],
-    [socialUserIds[1], currentUserId],
-    [socialUserIds[2], currentUserId],
-    [socialUserIds[3], currentUserId],
-    [socialUserIds[0], socialUserIds[1]],
-    [socialUserIds[1], socialUserIds[2]],
-    [socialUserIds[2], socialUserIds[0]]
-  ];
+  const pairs: string[][] = [];
+  for (const [index, userId] of socialUserIds.entries()) {
+    if (index < 9) pairs.push([currentUserId, userId]);
+    if (index < 7 || index % 2 === 0) pairs.push([userId, currentUserId]);
+    pairs.push([userId, socialUserIds[(index + 1) % socialUserIds.length]]);
+    pairs.push([userId, socialUserIds[(index + 4) % socialUserIds.length]]);
+  }
 
   for (const [followerId, followingId] of pairs) {
     await prisma.follow.upsert({
@@ -272,27 +279,26 @@ async function seedProvincePosts(currentUserId: string) {
   }
 }
 
-async function seedSocialPosts(socialUserIds: string[], hasVideo: boolean) {
+async function seedSocialPosts(socialUserIds: string[], realPhotoFiles: string[], hasVideo: boolean) {
   let sequence = 1;
   for (const [userIndex, userId] of socialUserIds.entries()) {
-    for (let itemIndex = 0; itemIndex < 3; itemIndex += 1) {
+    for (let itemIndex = 0; itemIndex < 4; itemIndex += 1) {
       const placeIndex = (userIndex * 8 + itemIndex * 5 + 3) % provincePlaces.length;
       const place = provincePlaces[placeIndex];
       const postId = deterministicId('41000000', sequence);
       const mediaId = deterministicId('51000000', sequence);
-      const fileName = `province-${String(placeIndex + 1).padStart(2, '0')}.png`;
-      const shotAt = new Date(Date.UTC(2026, 4, 5 + sequence, 10, 30, 0));
-      const image = createTravelPoster(placeIndex);
-      await writeFile(resolve(uploadDirectory, fileName), image);
+      const fileName = realPhotoFiles[sequence - 1] ?? `province-${String(placeIndex + 1).padStart(2, '0')}.png`;
+      const shotAt = new Date(Date.now() - sequence * 3 * 60 * 60 * 1000);
+      const imageSize = statSync(resolve(uploadDirectory, fileName)).size;
 
-      const isVideo = hasVideo && sequence === 1;
+      const isVideo = hasVideo && itemIndex === 0 && userIndex % 3 === 0;
       await prisma.post.upsert({
         where: { id: postId },
         update: {
           userId,
           type: isVideo ? PostType.video : PostType.photo,
-          title: `朋友的${place.city}现场`,
-          description: `从${place.city}分享给朋友的一刻。`,
+          title: `${place.city}的${isVideo ? '此刻' : '回忆'}`,
+          description: socialCaptions[(sequence - 1) % socialCaptions.length],
           visibility: PostVisibility.public,
           placeId: place.id,
           latitude: place.latitude,
@@ -302,7 +308,7 @@ async function seedSocialPosts(socialUserIds: string[], hasVideo: boolean) {
           publishedAt: shotAt,
           status: PostStatus.published,
           likeCount: 80 + sequence * 29,
-          commentCount: 4 + sequence * 2,
+          commentCount: 5,
           shareCount: 2 + sequence,
           viewCount: 900 + sequence * 121
         },
@@ -310,8 +316,8 @@ async function seedSocialPosts(socialUserIds: string[], hasVideo: boolean) {
           id: postId,
           userId,
           type: isVideo ? PostType.video : PostType.photo,
-          title: `朋友的${place.city}现场`,
-          description: `从${place.city}分享给朋友的一刻。`,
+          title: `${place.city}的${isVideo ? '此刻' : '回忆'}`,
+          description: socialCaptions[(sequence - 1) % socialCaptions.length],
           visibility: PostVisibility.public,
           placeId: place.id,
           latitude: place.latitude,
@@ -321,7 +327,7 @@ async function seedSocialPosts(socialUserIds: string[], hasVideo: boolean) {
           publishedAt: shotAt,
           status: PostStatus.published,
           likeCount: 80 + sequence * 29,
-          commentCount: 4 + sequence * 2,
+          commentCount: 5,
           shareCount: 2 + sequence,
           viewCount: 900 + sequence * 121
         }
@@ -337,7 +343,7 @@ async function seedSocialPosts(socialUserIds: string[], hasVideo: boolean) {
           thumbnailUrl: isVideo ? `/uploads/seed/${fileName}` : null,
           width: 360,
           height: 480,
-          sizeBytes: BigInt(isVideo ? statSync(resolve(uploadDirectory, 'memory-video.mp4')).size : image.length),
+          sizeBytes: BigInt(isVideo ? statSync(resolve(uploadDirectory, 'memory-video.mp4')).size : imageSize),
           duration: isVideo ? 3 : null,
           status: MediaStatus.ready
         },
@@ -350,7 +356,7 @@ async function seedSocialPosts(socialUserIds: string[], hasVideo: boolean) {
           thumbnailUrl: isVideo ? `/uploads/seed/${fileName}` : null,
           width: 360,
           height: 480,
-          sizeBytes: BigInt(isVideo ? statSync(resolve(uploadDirectory, 'memory-video.mp4')).size : image.length),
+          sizeBytes: BigInt(isVideo ? statSync(resolve(uploadDirectory, 'memory-video.mp4')).size : imageSize),
           duration: isVideo ? 3 : null,
           status: MediaStatus.ready
         }
@@ -360,9 +366,53 @@ async function seedSocialPosts(socialUserIds: string[], hasVideo: boolean) {
   }
 }
 
-function createSeedVideo() {
+const socialCaptions = [
+  '今天的风刚刚好，路过的人都慢了下来。#此刻',
+  '翻到这张旧照片，才发现那天的光一直记得。#回忆',
+  '没有计划的一次散步，却遇见了最喜欢的街角。',
+  '如果你也来这里，记得把傍晚留给自己。',
+  '城市很大，这一刻刚好属于我。',
+  '相册里的时间不会走远，它只是换了一个地点等我。'
+];
+
+async function prepareSocialPhotos(count: number) {
+  const files: string[] = [];
+  for (let sequence = 1; sequence <= count; sequence += 1) {
+    const fileName = `social-${String(sequence).padStart(2, '0')}.jpg`;
+    const filePath = resolve(uploadDirectory, fileName);
+    if (!existsSync(filePath)) {
+      try {
+        const response = await fetch(`https://picsum.photos/seed/here-${sequence}/540/720`, {
+          signal: AbortSignal.timeout(12_000)
+        });
+        if (!response.ok) throw new Error(`photo ${response.status}`);
+        await writeFile(filePath, Buffer.from(await response.arrayBuffer()));
+      } catch {
+        files.push(`province-${String((sequence - 1) % provincePlaces.length + 1).padStart(2, '0')}.png`);
+        continue;
+      }
+    }
+    files.push(fileName);
+  }
+  return files;
+}
+
+async function createSeedVideo() {
   const input = resolve(uploadDirectory, 'province-04.png');
   const output = resolve(uploadDirectory, 'memory-video.mp4');
+  const hasRealClip = existsSync(output) && statSync(output).size > 500_000;
+  if (!hasRealClip) {
+    try {
+      const response = await fetch('https://samplelib.com/lib/preview/mp4/sample-5s.mp4', {
+        signal: AbortSignal.timeout(20_000)
+      });
+      if (!response.ok) throw new Error(`video ${response.status}`);
+      await writeFile(output, Buffer.from(await response.arrayBuffer()));
+    } catch {
+      // FFmpeg fallback below keeps local development reproducible without network access.
+    }
+  }
+  if (existsSync(output)) return true;
   if (!existsSync(input)) return false;
   try {
     execFileSync('ffmpeg', [
@@ -378,30 +428,52 @@ function createSeedVideo() {
 
 async function seedSocialInteractions(currentUserId: string, socialUserIds: string[]) {
   let commentSequence = 1;
-  for (let postSequence = 1; postSequence <= 12; postSequence += 1) {
+  const commentTexts = [
+    '这个机位太好看了，请问几点去光线最好？',
+    '看完立刻加入我的下一站清单。',
+    '原来这里还有这一面，拍得很有故事感。',
+    '去年也来过，看到画面一下想起当时的风。',
+    '先替未来的自己收藏这段回忆。'
+  ];
+  for (let postSequence = 1; postSequence <= socialUserIds.length * 4; postSequence += 1) {
     const postId = deterministicId('41000000', postSequence);
     await prisma.postLike.upsert({
       where: { userId_postId: { userId: currentUserId, postId } },
       update: {},
       create: { userId: currentUserId, postId }
     });
-    for (let item = 0; item < 2; item += 1) {
+    let firstCommentId = '';
+    for (let item = 0; item < 5; item += 1) {
       const authorId = socialUserIds[(postSequence + item) % socialUserIds.length];
       const id = deterministicId('52000000', commentSequence);
+      if (item === 0) firstCommentId = id;
+      const parentId = item >= 3 ? firstCommentId : null;
       await prisma.comment.upsert({
         where: { id },
         update: {
           userId: authorId,
           postId,
-          text: item === 0 ? '这个地点我也想去，照片很有现场感。' : '已经收藏到下一次出发清单。'
+          parentId,
+          text: commentTexts[item],
+          likeCount: (postSequence * (item + 3)) % 86
         },
         create: {
           id,
           userId: authorId,
           postId,
-          text: item === 0 ? '这个地点我也想去，照片很有现场感。' : '已经收藏到下一次出发清单。'
+          parentId,
+          text: commentTexts[item],
+          likeCount: (postSequence * (item + 3)) % 86,
+          createdAt: new Date(Date.now() - (postSequence * 11 + item) * 60 * 1000)
         }
       });
+      if (item < 2) {
+        await prisma.commentLike.upsert({
+          where: { userId_commentId: { userId: currentUserId, commentId: id } },
+          update: {},
+          create: { userId: currentUserId, commentId: id }
+        });
+      }
       commentSequence += 1;
     }
   }
@@ -427,8 +499,8 @@ async function seedSocialInteractions(currentUserId: string, socialUserIds: stri
       });
     }
 
-    const friendPostId = deterministicId('41000000', index * 3 + 1);
-    const myPostId = deterministicId('40000000', index * 5 + 1);
+    const friendPostId = deterministicId('41000000', index * 4 + 1);
+    const myPostId = deterministicId('40000000', (index * 5) % provincePlaces.length + 1);
     const messages = [
       { senderId: friendId, text: '刚刚在这里留下一段回忆，分享给你看看。', postId: friendPostId },
       { senderId: currentUserId, text: '看到了，这个地点很适合周末去。', postId: null },
@@ -569,8 +641,9 @@ async function main() {
   const { currentUser, socialUsers } = await upsertUsers();
   await seedRelationships(currentUser.id, socialUsers.map(({ id }) => id));
   await seedProvincePosts(currentUser.id);
-  const hasVideo = createSeedVideo();
-  await seedSocialPosts(socialUsers.map(({ id }) => id), hasVideo);
+  const realPhotoFiles = await prepareSocialPhotos(socialUsers.length * 4);
+  const hasVideo = await createSeedVideo();
+  await seedSocialPosts(socialUsers.map(({ id }) => id), realPhotoFiles, hasVideo);
   await seedSocialInteractions(currentUser.id, socialUsers.map(({ id }) => id));
   await seedNotifications(currentUser.id, socialUsers.map(({ id }) => id));
   console.log(`Seeded ${provincePlaces.length} province-level memories and ${socialUsers.length} social test accounts.`);

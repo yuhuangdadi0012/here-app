@@ -15,6 +15,7 @@ struct MapPreviewView: View {
     @State private var places: [Place] = []
     @State private var searchText = ""
     @State private var selectedPost: PostSummary?
+    @State private var selectedLocation: LocationSelection?
     @State private var isLoading = false
     @State private var usesSatellite = false
     @State private var errorMessage: String?
@@ -59,7 +60,10 @@ struct MapPreviewView: View {
                 Task { await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude) }
             }
             .fullScreenCover(item: $selectedPost) { post in
-                PostDetailView(post: post)
+                PostDetailView(post: post).environmentObject(session)
+            }
+            .sheet(item: $selectedLocation) { location in
+                LocationDetailView(location: location).environmentObject(session)
             }
         }
     }
@@ -99,7 +103,20 @@ struct MapPreviewView: View {
             }
             ForEach(places) { place in
                 if let lat = place.latitude?.value, let lon = place.longitude?.value {
-                    Marker(place.name, coordinate: .init(latitude: lat, longitude: lon)).tint(.orange)
+                    Annotation(place.name, coordinate: .init(latitude: lat, longitude: lon)) {
+                        Button {
+                            selectedLocation = LocationSelection(place: place, posts: posts)
+                        } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: "mappin.circle.fill")
+                                    .font(.title).foregroundStyle(.orange, .white)
+                                Text(place.name).font(.caption2.bold())
+                                    .padding(.horizontal, 6).padding(.vertical, 3)
+                                    .background(.ultraThinMaterial, in: Capsule())
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
             }
         }

@@ -213,25 +213,42 @@ export class PostsService {
     });
   }
 
-  async comments(postId: string) {
+  async comments(postId: string, viewerId?: string) {
+    const blockedIds = viewerId ? await this.safety.blockedIds(viewerId) : [];
     const items = await this.prisma.comment.findMany({
-      where: { postId },
+      where: { postId, userId: blockedIds.length ? { notIn: blockedIds } : undefined },
       orderBy: { createdAt: 'asc' },
       take: 200,
-      include: { user: { select: { id: true, nickname: true, avatarUrl: true } } }
+      include: {
+        user: { select: { id: true, nickname: true, avatarUrl: true } },
+        parent: { select: { id: true, user: { select: { id: true, nickname: true, avatarUrl: true } } } },
+        likes: viewerId ? { where: { userId: viewerId }, select: { id: true } } : false
+      }
     });
-    return { items };
+    return {
+      items: items.map(({ likes, ...item }) => ({
+        ...item,
+        liked: Array.isArray(likes) && likes.length > 0
+      }))
+    };
   }
 
-  async addComment(userId: string, postId: string, text: string) {
+  async addComment(userId: string, postId: string, text: string, parentId?: string) {
     const post = await this.prisma.post.findFirst({
       where: { id: postId, status: PostStatus.published, visibility: PostVisibility.public }
     });
     if (!post) throw new NotFoundException('Public post not found');
+    if (parentId) {
+      const parent = await this.prisma.comment.findFirst({ where: { id: parentId, postId } });
+      if (!parent) throw new BadRequestException('Reply target is not part of this post');
+    }
     return this.prisma.$transaction(async (transaction) => {
       const comment = await transaction.comment.create({
-        data: { userId, postId, text: text.trim() },
-        include: { user: { select: { id: true, nickname: true, avatarUrl: true } } }
+        data: { userId, postId, parentId, text: text.trim() },
+        include: {
+          user: { select: { id: true, nickname: true, avatarUrl: true } },
+          parent: { select: { id: true, user: { select: { id: true, nickname: true, avatarUrl: true } } } }
+        }
       });
       await transaction.post.update({
         where: { id: postId },
@@ -246,7 +263,31 @@ export class PostsService {
         title: '收到新评论',
         body: text.trim().slice(0, 80)
       });
-      return comment;
+      return { ...comment, liked: false };
+    });
+  }
+
+  async toggleCommentLike(userId: string, commentId: string) {
+    const comment = await this.prisma.comment.findUnique({ where: { id: commentId } });
+    if (!comment) throw new NotFoundException('Comment not found');
+    return this.prisma.$transaction(async (transaction) => {
+      const existing = await transaction.commentLike.findUnique({
+        where: { userId_commentId: { userId, commentId } }
+      });
+      if (existing) {
+        await transaction.commentLike.delete({ where: { id: existing.id } });
+        await transaction.comment.updateMany({
+          where: { id: commentId, likeCount: { gt: 0 } },
+          data: { likeCount: { decrement: 1 } }
+        });
+        const updated = await transaction.comment.findUniqueOrThrow({ where: { id: commentId } });
+        return { liked: false, likeCount: updated.likeCount };
+      }
+      await transaction.commentLike.create({ data: { userId, commentId } });
+      const updated = await transaction.comment.update({
+        where: { id: commentId }, data: { likeCount: { increment: 1 } }
+      });
+      return { liked: true, likeCount: updated.likeCount };
     });
   }
 

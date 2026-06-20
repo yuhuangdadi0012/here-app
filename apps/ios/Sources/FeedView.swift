@@ -18,8 +18,12 @@ struct FeedView: View {
     @State private var profileUser: PostUser?
     @State private var sharePost: PostSummary?
     @State private var detailPost: PostSummary?
+    @State private var locationSelection: LocationSelection?
     @State private var isLoading = false
     @State private var errorMessage: String?
+#if DEBUG
+    @State private var didOpenQAOverlay = false
+#endif
 
     var body: some View {
         NavigationStack {
@@ -54,6 +58,10 @@ struct FeedView: View {
             }
             .sheet(item: $sharePost) { post in
                 ShareToChatSheet(post: post)
+                    .environmentObject(session)
+            }
+            .sheet(item: $locationSelection) { location in
+                LocationDetailView(location: location)
                     .environmentObject(session)
             }
             .fullScreenCover(item: $detailPost) { post in
@@ -120,7 +128,8 @@ struct FeedView: View {
                                 post: post,
                                 onAvatar: { profileUser = post.user },
                                 onComments: { commentsPost = post },
-                                onShare: { sharePost = post }
+                                onShare: { sharePost = post },
+                                onLocation: { locationSelection = LocationSelection(post: post, relatedPosts: posts) }
                             )
                             .environmentObject(session)
                             .containerRelativeFrame(.vertical)
@@ -185,6 +194,16 @@ struct FeedView: View {
             nearbyPosts = loaded.1
             followingPosts = loaded.2
             followingUsers = loaded.3
+#if DEBUG
+            if !didOpenQAOverlay, let first = recommendedPosts.first {
+                switch ProcessInfo.processInfo.environment["HERE_QA_OVERLAY"] {
+                case "comments": commentsPost = first
+                case "location": locationSelection = LocationSelection(post: first, relatedPosts: recommendedPosts)
+                default: break
+                }
+                didOpenQAOverlay = true
+            }
+#endif
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -334,15 +353,17 @@ struct ImmersivePostView: View {
     let onAvatar: () -> Void
     let onComments: () -> Void
     let onShare: () -> Void
+    let onLocation: () -> Void
     @State private var liked = false
     @State private var likeCount: Int
     @State private var didTrackImpression = false
 
-    init(post: PostSummary, onAvatar: @escaping () -> Void, onComments: @escaping () -> Void, onShare: @escaping () -> Void) {
+    init(post: PostSummary, onAvatar: @escaping () -> Void, onComments: @escaping () -> Void, onShare: @escaping () -> Void, onLocation: @escaping () -> Void) {
         self.post = post
         self.onAvatar = onAvatar
         self.onComments = onComments
         self.onShare = onShare
+        self.onLocation = onLocation
         _likeCount = State(initialValue: post.likeCount)
     }
 
@@ -366,8 +387,13 @@ struct ImmersivePostView: View {
                         .font(.body)
                         .lineLimit(3)
                     if let place = post.place {
-                        Label(place.name, systemImage: "mappin.and.ellipse")
-                            .font(.subheadline.bold())
+                        Button(action: onLocation) {
+                            Label(place.name, systemImage: "mappin.and.ellipse")
+                                .font(.subheadline.bold())
+                                .padding(.horizontal, 11).padding(.vertical, 7)
+                                .background(.black.opacity(0.34), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
                     HStack(spacing: 8) {
                         Label(post.memoryKindLabel, systemImage: post.memoryKindIcon)
@@ -566,43 +592,172 @@ private struct CommentsSheet: View {
     let post: PostSummary
     @State private var comments: [CommentItem] = []
     @State private var text = ""
+    @State private var replyingTo: CommentItem?
+    @State private var isSending = false
+    @FocusState private var isInputFocused: Bool
+
+    private var roots: [CommentItem] { comments.filter { $0.parentId == nil } }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                List(comments) { comment in
-                    HStack(alignment: .top, spacing: 10) {
-                        Circle().fill(.teal.gradient).frame(width: 36, height: 36)
-                            .overlay { Text(String(comment.user.nickname.prefix(1))).foregroundStyle(.white) }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(comment.user.nickname).font(.subheadline.bold())
-                            Text(comment.text)
-                            Text(comment.createdAt.shortMemoryDate).font(.caption2).foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                Text("\(comments.count) 条评论").font(.subheadline.bold())
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.headline).foregroundStyle(.primary)
+                }
+            }
+            .padding(.horizontal, 18).padding(.vertical, 14)
+
+            Divider()
+
+            if comments.isEmpty {
+                ContentUnavailableView("还没有评论", systemImage: "bubble.left", description: Text("说说你此刻看到这里的感受"))
+                    .frame(maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 18) {
+                        ForEach(roots) { comment in
+                            CommentRow(comment: comment, isReply: false) {
+                                beginReply(to: comment)
+                            } onLike: {
+                                Task { await toggleLike(comment) }
+                            }
+                            ForEach(comments.filter { $0.parentId == comment.id }) { reply in
+                                CommentRow(comment: reply, isReply: true) {
+                                    beginReply(to: reply)
+                                } onLike: {
+                                    Task { await toggleLike(reply) }
+                                }
+                                .padding(.leading, 46)
+                            }
                         }
                     }
+                    .padding(.horizontal, 16).padding(.vertical, 18)
                 }
-                HStack {
-                    TextField("说点什么…", text: $text)
-                        .textFieldStyle(.roundedBorder)
-                    Button("发送") { Task { await send() } }
-                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding()
             }
-            .navigationTitle("评论")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-            .task { comments = (try? await APIClient.shared.comments(postId: post.id)) ?? [] }
+
+            Divider()
+            VStack(alignment: .leading, spacing: 7) {
+                if let replyingTo {
+                    HStack {
+                        Text("回复 @\(replyingTo.user.nickname)").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button { self.replyingTo = nil } label: { Image(systemName: "xmark.circle.fill") }
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                HStack(spacing: 10) {
+                    Circle().fill(.teal.gradient).frame(width: 34, height: 34)
+                        .overlay { Text(String(session.user?.nickname.prefix(1) ?? "H")).foregroundStyle(.white) }
+                    HStack {
+                        TextField(replyingTo == nil ? "留下你的评论…" : "回复 \(replyingTo?.user.nickname ?? "")", text: $text, axis: .vertical)
+                            .lineLimit(1...4)
+                            .focused($isInputFocused)
+                        Button { text += " @" } label: { Text("@").font(.title3.bold()) }
+                        Button { text += "🙂" } label: { Image(systemName: "face.smiling") }
+                    }
+                    .padding(.horizontal, 13).padding(.vertical, 9)
+                    .background(Color(.secondarySystemBackground), in: Capsule())
+                    Button { Task { await send() } } label: {
+                        if isSending { ProgressView() } else { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                    }
+                    .tint(.teal)
+                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(.bar)
         }
+        .background(Color(.systemBackground))
+        .presentationDetents([.fraction(0.72), .large])
+        .presentationDragIndicator(.visible)
+        .task { await reload() }
     }
 
-    @MainActor private func send() async {
+    @MainActor
+    private func reload() async {
+        comments = (try? await APIClient.shared.comments(postId: post.id, token: session.accessToken)) ?? []
+    }
+
+    private func beginReply(to comment: CommentItem) {
+        replyingTo = comment
+        isInputFocused = true
+    }
+
+    @MainActor
+    private func send() async {
         guard let token = session.accessToken else { return }
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !value.isEmpty else { return }
-        if let comment = try? await APIClient.shared.addComment(token: token, postId: post.id, text: value) {
+        isSending = true
+        defer { isSending = false }
+        if let comment = try? await APIClient.shared.addComment(
+            token: token,
+            postId: post.id,
+            text: value,
+            parentId: replyingTo?.parentId ?? replyingTo?.id
+        ) {
             comments.append(comment)
             text = ""
+            replyingTo = nil
+        }
+    }
+
+    @MainActor
+    private func toggleLike(_ comment: CommentItem) async {
+        guard let token = session.accessToken else { return }
+        if (try? await APIClient.shared.toggleCommentLike(token: token, commentId: comment.id)) != nil {
+            await reload()
+        }
+    }
+}
+
+private struct CommentRow: View {
+    let comment: CommentItem
+    let isReply: Bool
+    let onReply: () -> Void
+    let onLike: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            AsyncImage(url: APIClient.mediaURL(for: comment.user.avatarUrl)) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() }
+                else { Circle().fill(.teal.gradient).overlay { Text(String(comment.user.nickname.prefix(1))).foregroundStyle(.white) } }
+            }
+            .frame(width: isReply ? 30 : 38, height: isReply ? 30 : 38).clipShape(Circle())
+
+            Button(action: onReply) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(comment.user.nickname).font(.subheadline).foregroundStyle(.secondary)
+                    Group {
+                        if let parent = comment.parent {
+                            Text("回复 ")
+                            + Text("@\(parent.user.nickname) ").foregroundColor(.teal)
+                            + Text(comment.text)
+                        } else {
+                            Text(comment.text)
+                        }
+                    }
+                    .font(.body).foregroundStyle(.primary)
+                    .multilineTextAlignment(.leading)
+                    Text("\(comment.createdAt.shortMemoryDate)  ·  回复")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onLike) {
+                VStack(spacing: 3) {
+                    Image(systemName: comment.liked ? "heart.fill" : "heart")
+                        .foregroundStyle(comment.liked ? .red : .secondary)
+                    if comment.likeCount > 0 { Text("\(comment.likeCount)").font(.caption2).foregroundStyle(.secondary) }
+                }
+                .frame(width: 34)
+            }
+            .buttonStyle(.plain)
         }
     }
 }
@@ -782,26 +937,30 @@ private struct ProfileMetric: View {
 }
 
 struct PostDetailView: View {
+    @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
     let post: PostSummary
     @State private var commentsPost: PostSummary?
     @State private var profileUser: PostUser?
     @State private var sharePost: PostSummary?
+    @State private var locationSelection: LocationSelection?
     var body: some View {
         ZStack(alignment: .topTrailing) {
             ImmersivePostView(
                 post: post,
                 onAvatar: { profileUser = post.user },
                 onComments: { commentsPost = post },
-                onShare: { sharePost = post }
+                onShare: { sharePost = post },
+                onLocation: { locationSelection = LocationSelection(post: post) }
             )
             Button { dismiss() } label: { Image(systemName: "xmark").padding().background(.ultraThinMaterial, in: Circle()) }
                 .padding()
         }
         .background(.black)
-        .sheet(item: $commentsPost) { CommentsSheet(post: $0) }
-        .sheet(item: $profileUser) { PublicProfileSheet(userId: $0.id) }
-        .sheet(item: $sharePost) { ShareToChatSheet(post: $0) }
+        .sheet(item: $commentsPost) { CommentsSheet(post: $0).environmentObject(session) }
+        .sheet(item: $profileUser) { PublicProfileSheet(userId: $0.id).environmentObject(session) }
+        .sheet(item: $sharePost) { ShareToChatSheet(post: $0).environmentObject(session) }
+        .sheet(item: $locationSelection) { LocationDetailView(location: $0).environmentObject(session) }
     }
 }
 

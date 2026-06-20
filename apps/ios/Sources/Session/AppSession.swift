@@ -34,6 +34,19 @@ final class AppSession: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: profileKey) {
             user = try? JSONDecoder().decode(UserProfile.self, from: data)
         }
+#if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        let arguments = ProcessInfo.processInfo.arguments
+        func argument(after key: String) -> String? {
+            guard let index = arguments.firstIndex(of: key), arguments.indices.contains(index + 1) else { return nil }
+            return arguments[index + 1]
+        }
+        if accessToken == nil,
+           let email = environment["HERE_QA_EMAIL"] ?? argument(after: "-HereQAEmail"),
+           let password = environment["HERE_QA_PASSWORD"] ?? argument(after: "-HereQAPassword") {
+            Task { try? await login(email: email, password: password) }
+        }
+#endif
     }
 
     var isAuthenticated: Bool { accessToken != nil }

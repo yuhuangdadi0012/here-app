@@ -29,8 +29,16 @@ enum PostVisibility {
   private
   friends
   selected_friends
+  answer_required
   same_place
   public
+}
+
+enum MessageType {
+  text
+  post
+  voice
+  emoji
 }
 
 enum PostStatus {
@@ -111,6 +119,7 @@ enum PlaceType {
 
 model User {
   id                      String               @id @default(uuid()) @db.Uuid
+  hereId                  String?              @unique @map("here_id")
   phone                   String?              @unique
   email                   String?              @unique
   passwordHash            String?              @map("password_hash")
@@ -119,6 +128,7 @@ model User {
   bio                     String?
   gender                  String?
   birthday                DateTime?
+  interests               String[]             @default([])
   country                 String?
   city                    String?
   defaultPrivacy          UserDefaultPrivacy   @default(private) @map("default_privacy")
@@ -145,40 +155,46 @@ model User {
   receivedNotifications   Notification[]       @relation("notification_recipient")
   actedNotifications      Notification[]       @relation("notification_actor")
   feedEvents              FeedEvent[]
+  postAccessGrants        PostAccessGrant[]
+  allowedPosts            PostAllowedViewer[]
 
   @@map("users")
 }
 
 model Post {
-  id                  String         @id @default(uuid()) @db.Uuid
-  userId              String         @map("user_id") @db.Uuid
+  id                  String              @id @default(uuid()) @db.Uuid
+  userId              String              @map("user_id") @db.Uuid
   type                PostType
   title               String?
   description         String?
   visibility          PostVisibility
-  placeId             String?        @map("place_id") @db.Uuid
-  latitude            Decimal?       @db.Decimal(10, 7)
-  longitude           Decimal?       @db.Decimal(10, 7)
+  placeId             String?             @map("place_id") @db.Uuid
+  latitude            Decimal?            @db.Decimal(10, 7)
+  longitude           Decimal?            @db.Decimal(10, 7)
   geohash             String?
-  isSensitiveLocation Boolean        @default(false) @map("is_sensitive_location")
-  locationPrecision   Int            @default(7) @map("location_precision")
-  shotAt              DateTime?      @map("shot_at")
-  publishedAt         DateTime?      @map("published_at")
-  status              PostStatus     @default(draft)
-  likeCount           Int            @default(0) @map("like_count")
-  commentCount        Int            @default(0) @map("comment_count")
-  shareCount          Int            @default(0) @map("share_count")
-  viewCount           Int            @default(0) @map("view_count")
-  createdAt           DateTime       @default(now()) @map("created_at")
-  updatedAt           DateTime       @updatedAt @map("updated_at")
-  user                User           @relation(fields: [userId], references: [id])
-  place               Place?         @relation(fields: [placeId], references: [id])
+  isSensitiveLocation Boolean             @default(false) @map("is_sensitive_location")
+  locationPrecision   Int                 @default(7) @map("location_precision")
+  accessQuestion      String?             @map("access_question")
+  accessAnswerHash    String?             @map("access_answer_hash")
+  shotAt              DateTime?           @map("shot_at")
+  publishedAt         DateTime?           @map("published_at")
+  status              PostStatus          @default(draft)
+  likeCount           Int                 @default(0) @map("like_count")
+  commentCount        Int                 @default(0) @map("comment_count")
+  shareCount          Int                 @default(0) @map("share_count")
+  viewCount           Int                 @default(0) @map("view_count")
+  createdAt           DateTime            @default(now()) @map("created_at")
+  updatedAt           DateTime            @updatedAt @map("updated_at")
+  user                User                @relation(fields: [userId], references: [id])
+  place               Place?              @relation(fields: [placeId], references: [id])
   mediaAssets         MediaAsset[]
   likes               PostLike[]
   comments            Comment[]
   sharedMessages      Message[]
   notifications       Notification[]
   feedEvents          FeedEvent[]
+  accessGrants        PostAccessGrant[]
+  allowedViewers      PostAllowedViewer[]
 
   @@index([userId])
   @@index([placeId])
@@ -329,19 +345,48 @@ model ConversationMember {
 }
 
 model Message {
-  id             String       @id @default(uuid()) @db.Uuid
-  conversationId String       @map("conversation_id") @db.Uuid
-  senderId       String       @map("sender_id") @db.Uuid
-  text           String?
-  postId         String?      @map("post_id") @db.Uuid
-  createdAt      DateTime     @default(now()) @map("created_at")
-  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  sender         User         @relation("message_sender", fields: [senderId], references: [id], onDelete: Cascade)
-  post           Post?        @relation(fields: [postId], references: [id], onDelete: SetNull)
+  id              String       @id @default(uuid()) @db.Uuid
+  conversationId  String       @map("conversation_id") @db.Uuid
+  senderId        String       @map("sender_id") @db.Uuid
+  text            String?
+  messageType     MessageType  @default(text) @map("message_type")
+  audioUrl        String?      @map("audio_url")
+  audioDurationMs Int?         @map("audio_duration_ms")
+  postId          String?      @map("post_id") @db.Uuid
+  createdAt       DateTime     @default(now()) @map("created_at")
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender          User         @relation("message_sender", fields: [senderId], references: [id], onDelete: Cascade)
+  post            Post?        @relation(fields: [postId], references: [id], onDelete: SetNull)
 
   @@index([conversationId, createdAt])
   @@index([senderId])
   @@map("messages")
+}
+
+model PostAccessGrant {
+  id        String   @id @default(uuid()) @db.Uuid
+  postId    String   @map("post_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@index([userId])
+  @@map("post_access_grants")
+}
+
+model PostAllowedViewer {
+  id        String   @id @default(uuid()) @db.Uuid
+  postId    String   @map("post_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at")
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+  @@index([userId])
+  @@map("post_allowed_viewers")
 }
 
 model Block {

@@ -1,3 +1,5 @@
+import AVFoundation
+import AVKit
 import SwiftUI
 
 struct InboxView: View {
@@ -209,6 +211,10 @@ private struct ChatView: View {
     @State private var messages: [MessageItem] = []
     @State private var text = ""
     @State private var selectedPost: PostSummary?
+    @State private var profileUser: PostUser?
+    @State private var recorder: AVAudioRecorder?
+    @State private var recordingStartedAt: Date?
+    @State private var isRecording = false
 
     private var person: SocialUser? { conversation.participants.first }
 
@@ -218,9 +224,9 @@ private struct ChatView: View {
                 ScrollView {
                     LazyVStack(spacing: 12) {
                         ForEach(messages) { message in
-                            MessageBubble(message: message, isMine: message.sender.id == session.user?.id) {
+                            MessageBubble(message: message, isMine: message.sender.id == session.user?.id, onPost: {
                                 selectedPost = message.post
-                            }
+                            }, onUser: { profileUser = message.sender })
                             .id(message.id)
                         }
                     }
@@ -232,10 +238,19 @@ private struct ChatView: View {
                 }
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button { Task { isRecording ? await stopRecording() : await startRecording() } } label: {
+                    Image(systemName: isRecording ? "stop.circle.fill" : "mic.circle.fill")
+                        .font(.title).foregroundStyle(isRecording ? .red : .teal)
+                }
                 TextField("发消息…", text: $text, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...4)
+                Menu {
+                    ForEach(["🙂", "😂", "🥰", "👍", "鼓掌", "收到", "在路上"], id: \.self) { emoji in
+                        Button(emoji) { text += emoji }
+                    }
+                } label: { Image(systemName: "face.smiling").font(.title3) }
                 Button { Task { await send() } } label: {
                     Image(systemName: "paperplane.fill")
                         .frame(width: 42, height: 42).background(.teal, in: Circle()).foregroundStyle(.white)
@@ -257,6 +272,7 @@ private struct ChatView: View {
             Task { await load() }
         }
         .fullScreenCover(item: $selectedPost) { post in PostDetailView(post: post) }
+        .sheet(item: $profileUser) { PublicProfileSheet(userId: $0.id).environmentObject(session) }
     }
 
     @MainActor private func load() async {
@@ -273,16 +289,44 @@ private struct ChatView: View {
             text = ""
         }
     }
+
+    @MainActor private func startRecording() async {
+        let allowed = await AVAudioApplication.requestRecordPermission()
+        guard allowed else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("here-voice-\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: 44_100,
+            AVNumberOfChannelsKey: 1, AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+        ]
+        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .spokenAudio, options: [.defaultToSpeaker])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        recorder = try? AVAudioRecorder(url: url, settings: settings)
+        recorder?.record(); recordingStartedAt = Date(); isRecording = true
+    }
+
+    @MainActor private func stopRecording() async {
+        guard let recorder, let started = recordingStartedAt, let token = session.accessToken else { return }
+        recorder.stop(); isRecording = false
+        let duration = max(300, Int(Date().timeIntervalSince(started) * 1000))
+        guard let data = try? Data(contentsOf: recorder.url) else { return }
+        if let message = try? await APIClient.shared.sendVoice(token: token, conversationId: conversation.id, data: data, durationMs: duration) {
+            messages.append(message)
+        }
+        try? FileManager.default.removeItem(at: recorder.url)
+        self.recorder = nil; recordingStartedAt = nil
+    }
 }
 
 private struct MessageBubble: View {
     let message: MessageItem
     let isMine: Bool
     let onPost: () -> Void
+    let onUser: () -> Void
 
     var body: some View {
-        HStack(alignment: .bottom) {
+        HStack(alignment: .bottom, spacing: 8) {
             if isMine { Spacer(minLength: 50) }
+            if !isMine { avatar }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 6) {
                 if let post = message.post {
                     Button(action: onPost) {
@@ -308,10 +352,44 @@ private struct MessageBubble: View {
                         .background(isMine ? Color.teal : Color.white, in: RoundedRectangle(cornerRadius: 16))
                         .foregroundStyle(isMine ? .white : .primary)
                 }
+                if message.messageType == "voice", let url = APIClient.mediaURL(for: message.audioUrl) {
+                    VoiceMessageButton(url: url, durationMs: message.audioDurationMs ?? 0, isMine: isMine)
+                }
                 Text(message.createdAt.shortMessageTime).font(.caption2).foregroundStyle(.secondary)
             }
+            if isMine { avatar }
             if !isMine { Spacer(minLength: 50) }
         }
+    }
+
+    private var avatar: some View {
+        Button(action: onUser) {
+            AsyncImage(url: APIClient.mediaURL(for: message.sender.avatarUrl)) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() }
+                else { Circle().fill(.teal.gradient).overlay { Text(String(message.sender.nickname.prefix(1))).foregroundStyle(.white) } }
+            }.frame(width: 36, height: 36).clipShape(Circle())
+        }.buttonStyle(.plain)
+    }
+}
+
+private struct VoiceMessageButton: View {
+    let url: URL
+    let durationMs: Int
+    let isMine: Bool
+    @State private var player: AVPlayer?
+    @State private var isPlaying = false
+
+    var body: some View {
+        Button {
+            if isPlaying { player?.pause(); isPlaying = false }
+            else { let player = AVPlayer(url: url); self.player = player; player.play(); isPlaying = true }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: isPlaying ? "pause.fill" : "waveform")
+                Text(String(format: "%.1f\"", Double(durationMs) / 1000))
+            }.padding(.horizontal, 16).padding(.vertical, 11)
+                .background(isMine ? Color.teal : Color.white, in: Capsule()).foregroundStyle(isMine ? .white : .primary)
+        }.buttonStyle(.plain)
     }
 }
 

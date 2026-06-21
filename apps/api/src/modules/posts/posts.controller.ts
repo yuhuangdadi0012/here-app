@@ -19,6 +19,8 @@ import { CreatePostDto } from './dto/create-post.dto';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { FeedEventDto } from './dto/feed-event.dto';
 import { NearbyPostsDto } from './dto/nearby-posts.dto';
+import { PlacePostsDto } from './dto/place-posts.dto';
+import { UnlockPostDto } from './dto/unlock-post.dto';
 import { PostsService } from './posts.service';
 
 @Controller('posts')
@@ -32,8 +34,21 @@ export class PostsController {
   }
 
   @Get('nearby')
-  nearby(@Query() query: NearbyPostsDto) {
-    return this.postsService.nearby(query.latitude, query.longitude, query.radiusKm, query.timeRange);
+  @UseGuards(OptionalJwtAuthGuard)
+  nearby(@Query() query: NearbyPostsDto, @CurrentUser() user?: SafeUser) {
+    return this.postsService.nearby(query.latitude, query.longitude, query.radiusKm, query.timeRange, user?.id);
+  }
+
+  @Get('place/:placeId')
+  @UseGuards(OptionalJwtAuthGuard)
+  placePosts(@Param('placeId', ParseUUIDPipe) placeId: string, @Query() query: PlacePostsDto, @CurrentUser() user?: SafeUser) {
+    return this.postsService.placePosts(placeId, query, user?.id);
+  }
+
+  @Post(':id/unlock')
+  @UseGuards(JwtAuthGuard)
+  unlock(@CurrentUser() user: SafeUser, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UnlockPostDto) {
+    return this.postsService.unlock(user.id, id, dto.answer);
   }
 
   @Get('following')

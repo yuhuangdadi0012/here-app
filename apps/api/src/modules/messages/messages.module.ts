@@ -4,9 +4,10 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { SafetyModule } from '../safety/safety.module';
 import { MessagesController } from './messages.controller';
 import { MessagesService } from './messages.service';
+import { MediaModule } from '../media/media.module';
 
 @Module({
-  imports: [UsersModule, NotificationsModule, SafetyModule],
+  imports: [UsersModule, NotificationsModule, SafetyModule, MediaModule],
   controllers: [MessagesController],
   providers: [MessagesService]
 })

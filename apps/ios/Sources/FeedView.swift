@@ -185,7 +185,8 @@ struct FeedView: View {
                 latitude: coordinate.latitude,
                 longitude: coordinate.longitude,
                 radiusKm: nearbyRadiusKm,
-                timeRange: nearbyTimeRange
+                timeRange: nearbyTimeRange,
+                token: token
             )
             async let following = APIClient.shared.followingFeed(token: token)
             async let users = APIClient.shared.socialUsers(token: token, kind: "following")
@@ -215,7 +216,8 @@ struct FeedView: View {
             latitude: latitude,
             longitude: longitude,
             radiusKm: nearbyRadiusKm,
-            timeRange: nearbyTimeRange
+            timeRange: nearbyTimeRange,
+            token: session.accessToken
         )) ?? []
         nearbyPosts = loaded
     }
@@ -586,7 +588,7 @@ private struct FollowingUpdatesList: View {
     }
 }
 
-private struct CommentsSheet: View {
+struct CommentsSheet: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
     let post: PostSummary
@@ -594,6 +596,8 @@ private struct CommentsSheet: View {
     @State private var text = ""
     @State private var replyingTo: CommentItem?
     @State private var isSending = false
+    @State private var profileUser: PostUser?
+    @State private var reportNotice: String?
     @FocusState private var isInputFocused: Bool
 
     private var roots: [CommentItem] { comments.filter { $0.parentId == nil } }
@@ -623,12 +627,20 @@ private struct CommentsSheet: View {
                                 beginReply(to: comment)
                             } onLike: {
                                 Task { await toggleLike(comment) }
+                            } onUser: {
+                                profileUser = comment.user
+                            } onReport: {
+                                Task { await report(comment) }
                             }
                             ForEach(comments.filter { $0.parentId == comment.id }) { reply in
                                 CommentRow(comment: reply, isReply: true) {
                                     beginReply(to: reply)
                                 } onLike: {
                                     Task { await toggleLike(reply) }
+                                } onUser: {
+                                    profileUser = reply.user
+                                } onReport: {
+                                    Task { await report(reply) }
                                 }
                                 .padding(.leading, 46)
                             }
@@ -674,6 +686,10 @@ private struct CommentsSheet: View {
         .presentationDetents([.fraction(0.72), .large])
         .presentationDragIndicator(.visible)
         .task { await reload() }
+        .sheet(item: $profileUser) { PublicProfileSheet(userId: $0.id).environmentObject(session) }
+        .alert("评论操作", isPresented: Binding(get: { reportNotice != nil }, set: { if !$0 { reportNotice = nil } })) {
+            Button("知道了") {}
+        } message: { Text(reportNotice ?? "") }
     }
 
     @MainActor
@@ -712,6 +728,14 @@ private struct CommentsSheet: View {
             await reload()
         }
     }
+
+    @MainActor private func report(_ comment: CommentItem) async {
+        guard let token = session.accessToken else { return }
+        do {
+            try await APIClient.shared.report(token: token, targetType: "comment", targetId: comment.id, reason: "不当评论")
+            reportNotice = "举报已提交，我们会尽快处理。"
+        } catch { reportNotice = error.localizedDescription }
+    }
 }
 
 private struct CommentRow: View {
@@ -719,14 +743,18 @@ private struct CommentRow: View {
     let isReply: Bool
     let onReply: () -> Void
     let onLike: () -> Void
+    let onUser: () -> Void
+    let onReport: () -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            AsyncImage(url: APIClient.mediaURL(for: comment.user.avatarUrl)) { phase in
-                if let image = phase.image { image.resizable().scaledToFill() }
-                else { Circle().fill(.teal.gradient).overlay { Text(String(comment.user.nickname.prefix(1))).foregroundStyle(.white) } }
-            }
-            .frame(width: isReply ? 30 : 38, height: isReply ? 30 : 38).clipShape(Circle())
+            Button(action: onUser) {
+                AsyncImage(url: APIClient.mediaURL(for: comment.user.avatarUrl)) { phase in
+                    if let image = phase.image { image.resizable().scaledToFill() }
+                    else { Circle().fill(.teal.gradient).overlay { Text(String(comment.user.nickname.prefix(1))).foregroundStyle(.white) } }
+                }
+                .frame(width: isReply ? 30 : 38, height: isReply ? 30 : 38).clipShape(Circle())
+            }.buttonStyle(.plain)
 
             Button(action: onReply) {
                 VStack(alignment: .leading, spacing: 5) {
@@ -758,11 +786,15 @@ private struct CommentRow: View {
                 .frame(width: 34)
             }
             .buttonStyle(.plain)
+            Menu {
+                Button("访问主页", systemImage: "person.crop.circle", action: onUser)
+                Button("举报评论", systemImage: "exclamationmark.bubble", role: .destructive, action: onReport)
+            } label: { Image(systemName: "ellipsis").foregroundStyle(.secondary).frame(width: 24, height: 30) }
         }
     }
 }
 
-private struct ShareToChatSheet: View {
+struct ShareToChatSheet: View {
     @EnvironmentObject private var session: AppSession
     @Environment(\.dismiss) private var dismiss
     let post: PostSummary
@@ -818,11 +850,17 @@ struct PublicProfileSheet: View {
                     PublicMemoryMap(posts: profile.posts)
                         .ignoresSafeArea(edges: .bottom)
                     HStack(spacing: 14) {
-                        Circle().fill(.teal.gradient).frame(width: 64, height: 64)
-                            .overlay { Text(String(profile.user.nickname.prefix(1))).font(.title2).foregroundStyle(.white) }
+                        AsyncImage(url: APIClient.mediaURL(for: profile.user.avatarUrl)) { phase in
+                            if let image = phase.image { image.resizable().scaledToFill() }
+                            else { Circle().fill(.teal.gradient).overlay { Text(String(profile.user.nickname.prefix(1))).font(.title2).foregroundStyle(.white) } }
+                        }.frame(width: 64, height: 64).clipShape(Circle())
                         VStack(alignment: .leading, spacing: 4) {
                             Text(profile.user.nickname).font(.headline)
+                            Text("ID \(profile.user.hereId ?? "未设置")").font(.caption2).foregroundStyle(.secondary)
                             Text(profile.user.bio ?? "公开的此刻与回忆").font(.caption).lineLimit(2)
+                            if let interests = profile.user.interests, !interests.isEmpty {
+                                Text(interests.prefix(4).joined(separator: " · ")).font(.caption2).foregroundStyle(.teal)
+                            }
                             HStack(spacing: 14) {
                                 Text("\(profile.stats.followers) 粉丝")
                                 Text("\(profile.posts.count) 地点内容")

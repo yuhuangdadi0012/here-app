@@ -53,9 +53,9 @@ open apps/ios/Here.xcodeproj
 
 The iOS simulator connects to the local API at `http://127.0.0.1:3001/api`. A physical iPhone must use the Mac's LAN address or a development tunnel instead.
 
-The iOS app now supports account registration/login, Keychain session persistence, full-screen recommendation browsing, nearby map/feed switching with time and distance filters, following feed/list switching, likes, comments, post sharing, realtime direct messages, persisted notifications and settings, photo/video publishing with a place and memory date, and private/public interactive life maps. Safety controls cover sensitive-place redaction, reports, blocks and account deletion.
+The iOS app now supports account registration/login, editable profiles with immutable Here IDs, Keychain session persistence, full-screen recommendation browsing, personalized nearby ranking within strict time/distance filters, following feed/list switching, likes, comments, post sharing, realtime text/emoji/voice messages, persisted notifications and settings, photo/video publishing with a precise place and memory date, and private/public/question/selected-viewer interactive life maps. Safety controls cover sensitive-place redaction, reports, blocks and account deletion.
 
-Public posts enter the protected moderation console before appearing in the app; private posts remain visible only to their owner. Development uploads use the ignored `uploads/` directory. Production can use Cloudflare R2, Redis/BullMQ and FFmpeg-generated thumbnails/HLS by supplying the environment variables in `.env.example`.
+Public posts enter the protected moderation console before appearing in the app; private posts remain visible only to their owner. Development uploads use the ignored `uploads/` directory. Production can use Cloudflare R2, Redis/BullMQ, FFmpeg-generated thumbnails/HLS and AMap POI search by supplying the environment variables in `.env.example`.
 
 Local QA accounts, conversations and the deterministic 34-region footprint dataset are documented in `docs/test-data.md`.
 

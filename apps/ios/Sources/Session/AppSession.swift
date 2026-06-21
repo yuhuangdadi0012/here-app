@@ -2,12 +2,16 @@ import Foundation
 
 struct UserProfile: Codable, Identifiable, Hashable {
     let id: UUID
+    let hereId: String?
     let email: String?
     let phone: String?
     let nickname: String
     let avatarUrl: String?
     let bio: String?
     let city: String?
+    let gender: String?
+    let birthday: String?
+    let interests: [String]?
     let defaultPrivacy: String?
     let allowNearbyDiscovery: Bool?
     let preciseLocationWarning: Bool?

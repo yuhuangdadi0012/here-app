@@ -77,7 +77,8 @@ const legacyPlaces = [
   { id: '10000000-0000-4000-8000-000000000003', name: '三里屯太古里', type: PlaceType.building, province: '北京市', city: '北京市', district: '朝阳区', address: '三里屯路19号', latitude: 39.9367, longitude: 116.4547, popularityScore: 90 },
   { id: '10000000-0000-4000-8000-000000000005', name: '外滩', type: PlaceType.scenic_spot, province: '上海市', city: '上海市', district: '黄浦区', address: '中山东一路', latitude: 31.24, longitude: 121.4904, popularityScore: 97 },
   { id: '10000000-0000-4000-8000-000000000006', name: '深圳市', type: PlaceType.city, province: '广东省', city: '深圳市', latitude: 22.5431, longitude: 114.0579, popularityScore: 96 },
-  { id: '10000000-0000-4000-8000-000000000007', name: '深圳湾公园', type: PlaceType.scenic_spot, province: '广东省', city: '深圳市', district: '南山区', address: '滨海大道', latitude: 22.4869, longitude: 113.9492, popularityScore: 88 }
+  { id: '10000000-0000-4000-8000-000000000007', name: '深圳湾公园', type: PlaceType.scenic_spot, province: '广东省', city: '深圳市', district: '南山区', address: '滨海大道', latitude: 22.4869, longitude: 113.9492, popularityScore: 88 },
+  { id: '10000000-0000-4000-8000-000000000009', name: '广州市第十三中学（文德校区）', type: PlaceType.school, province: '广东省', city: '广州市', district: '越秀区', address: '文德路83号', latitude: 23.1258, longitude: 113.2729, popularityScore: 94 }
 ];
 
 const testUsers = [
@@ -140,39 +141,56 @@ async function upsertUsers() {
   const currentUser = await prisma.user.upsert({
     where: { email: 'ios-test@here.local' },
     update: {
+      hereId: '80000001',
       nickname: 'Here测试员',
       bio: '把去过的地方，慢慢留成一张地图。',
       country: '中国',
       city: '北京市',
+      gender: 'unspecified',
+      birthday: new Date('1995-06-15'),
+      interests: ['旅行', '校园', '摄影', '城市漫步'],
       status: UserStatus.active
     },
     create: {
       id: '30000000-0000-4000-8000-000000000001',
+      hereId: '80000001',
       email: 'ios-test@here.local',
       passwordHash,
       nickname: 'Here测试员',
       bio: '把去过的地方，慢慢留成一张地图。',
       country: '中国',
-      city: '北京市'
+      city: '北京市',
+      gender: 'unspecified',
+      birthday: new Date('1995-06-15'),
+      interests: ['旅行', '校园', '摄影', '城市漫步']
     }
   });
 
   const socialUsers = [];
   for (const user of testUsers) {
+    const profileIndex = testUsers.indexOf(user);
     socialUsers.push(await prisma.user.upsert({
       where: { email: user.email },
       update: {
         nickname: user.nickname,
+        hereId: String(80000002 + profileIndex),
         bio: user.bio,
         avatarUrl: user.avatarUrl,
         country: '中国',
         city: user.city,
+        gender: profileIndex % 2 === 0 ? 'female' : 'male',
+        birthday: new Date(Date.UTC(1992 + profileIndex % 9, profileIndex % 12, 5 + profileIndex)),
+        interests: [['旅行', '摄影'], ['美食', '校园'], ['海边', '视频'], ['城市', '历史']][profileIndex % 4],
         status: UserStatus.active
       },
       create: {
         ...user,
+        hereId: String(80000002 + profileIndex),
         passwordHash,
-        country: '中国'
+        country: '中国',
+        gender: profileIndex % 2 === 0 ? 'female' : 'male',
+        birthday: new Date(Date.UTC(1992 + profileIndex % 9, profileIndex % 12, 5 + profileIndex)),
+        interests: [['旅行', '摄影'], ['美食', '校园'], ['海边', '视频'], ['城市', '历史']][profileIndex % 4]
       }
     }));
   }
@@ -363,6 +381,56 @@ async function seedSocialPosts(socialUserIds: string[], realPhotoFiles: string[]
       });
       sequence += 1;
     }
+  }
+}
+
+async function seedSchoolPosts(socialUserIds: string[], realPhotoFiles: string[], hasVideo: boolean) {
+  const placeId = '10000000-0000-4000-8000-000000000009';
+  const samples = [
+    ['初二1016班 2024运动会', '那一年接力赛结束后，全班在操场留下的合照。'],
+    ['2019级毕业晚会', '文德校区礼堂里的最后一首歌。'],
+    ['校园艺术节', '初一3班舞台记录与后台花絮。'],
+    ['老教学楼的午后', '放学铃响之前，走廊里安静的五分钟。'],
+    ['校友篮球赛', '2022届校友回到熟悉的球场。'],
+    ['1016班同学会', '回答共同记忆问题后才可以查看的班级相册。'],
+    ['文德路开学第一天', '新学期从校门口的一张照片开始。'],
+    ['校园广播站日常', '午休时录下的一段现场视频。']
+  ];
+  const answerHash = await hash('李老师', 10);
+  for (const [index, [title, description]] of samples.entries()) {
+    const postId = deterministicId('42000000', index + 1);
+    const mediaId = deterministicId('53000000', index + 1);
+    const isLocked = index === 5;
+    const isVideo = hasVideo && (index === 1 || index === 7);
+    const fileName = realPhotoFiles[12 + index] ?? 'province-19.png';
+    const shotAt = new Date(Date.UTC(2019 + index % 6, 5 + index % 5, 10 + index, 9, 30));
+    await prisma.post.upsert({
+      where: { id: postId },
+      update: {
+        userId: socialUserIds[index % socialUserIds.length], type: isVideo ? PostType.video : PostType.photo,
+        title, description, visibility: isLocked ? PostVisibility.answer_required : PostVisibility.public,
+        accessQuestion: isLocked ? '初二1016班班主任的名字？' : null,
+        accessAnswerHash: isLocked ? answerHash : null,
+        placeId, latitude: 23.1258, longitude: 113.2729, geohash: encodeGeohash(23.1258, 113.2729),
+        shotAt, publishedAt: shotAt, status: PostStatus.published,
+        likeCount: 180 + index * 137, commentCount: 8 + index * 3, shareCount: 3 + index * 4, viewCount: 1800 + index * 920
+      },
+      create: {
+        id: postId, userId: socialUserIds[index % socialUserIds.length], type: isVideo ? PostType.video : PostType.photo,
+        title, description, visibility: isLocked ? PostVisibility.answer_required : PostVisibility.public,
+        accessQuestion: isLocked ? '初二1016班班主任的名字？' : null,
+        accessAnswerHash: isLocked ? answerHash : null,
+        placeId, latitude: 23.1258, longitude: 113.2729, geohash: encodeGeohash(23.1258, 113.2729),
+        shotAt, publishedAt: shotAt, status: PostStatus.published,
+        likeCount: 180 + index * 137, commentCount: 8 + index * 3, shareCount: 3 + index * 4, viewCount: 1800 + index * 920
+      }
+    });
+    const mediaPath = isVideo ? 'memory-video.mp4' : fileName;
+    await prisma.mediaAsset.upsert({
+      where: { id: mediaId },
+      update: { postId, userId: socialUserIds[index % socialUserIds.length], mediaType: isVideo ? MediaType.video : MediaType.image, originalUrl: `/uploads/seed/${mediaPath}`, thumbnailUrl: isVideo ? `/uploads/seed/${fileName}` : null, sizeBytes: BigInt(statSync(resolve(uploadDirectory, mediaPath)).size), status: MediaStatus.ready },
+      create: { id: mediaId, postId, userId: socialUserIds[index % socialUserIds.length], mediaType: isVideo ? MediaType.video : MediaType.image, originalUrl: `/uploads/seed/${mediaPath}`, thumbnailUrl: isVideo ? `/uploads/seed/${fileName}` : null, sizeBytes: BigInt(statSync(resolve(uploadDirectory, mediaPath)).size), status: MediaStatus.ready }
+    });
   }
 }
 
@@ -644,6 +712,7 @@ async function main() {
   const realPhotoFiles = await prepareSocialPhotos(socialUsers.length * 4);
   const hasVideo = await createSeedVideo();
   await seedSocialPosts(socialUsers.map(({ id }) => id), realPhotoFiles, hasVideo);
+  await seedSchoolPosts(socialUsers.map(({ id }) => id), realPhotoFiles, hasVideo);
   await seedSocialInteractions(currentUser.id, socialUsers.map(({ id }) => id));
   await seedNotifications(currentUser.id, socialUsers.map(({ id }) => id));
   console.log(`Seeded ${provincePlaces.length} province-level memories and ${socialUsers.length} social test accounts.`);

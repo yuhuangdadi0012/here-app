@@ -1,10 +1,12 @@
 import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { MediaStatus, MessagePrivacy, NotificationType, PostStatus, PostVisibility } from '@prisma/client';
+import { MediaStatus, MessagePrivacy, MessageType, NotificationType, PostStatus, PostVisibility } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeHub } from '../realtime/realtime.service';
 import { SafetyService } from '../safety/safety.service';
 import { SendMessageDto } from './dto/send-message.dto';
+import { MediaStorageService } from '../media/media-storage.service';
+import { BadRequestException } from '@nestjs/common';
 
 const messageInclude = {
   sender: { select: { id: true, nickname: true, avatarUrl: true } },
@@ -26,7 +28,8 @@ export class MessagesService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     private readonly safety: SafetyService,
-    private readonly realtime: RealtimeHub
+    private readonly realtime: RealtimeHub,
+    private readonly storage: MediaStorageService
   ) {}
 
   async conversations(userId: string) {
@@ -125,7 +128,8 @@ export class MessagesService {
           conversationId,
           senderId: userId,
           text: dto.text?.trim() || null,
-          postId: dto.postId
+          postId: dto.postId,
+          messageType: dto.postId ? MessageType.post : (dto.messageType ?? MessageType.text)
         },
         include: messageInclude
       });
@@ -153,6 +157,35 @@ export class MessagesService {
       type: NotificationType.message,
       title: '收到新消息',
       body: dto.text?.trim() || '分享了一段地点回忆'
+    })));
+    this.realtime.broadcast(recipients, { type: 'message', conversationId, message });
+    return message;
+  }
+
+  async sendVoice(userId: string, conversationId: string, file?: Express.Multer.File, durationMs = 0) {
+    await this.requireMembership(userId, conversationId);
+    if (!file || !['audio/mp4', 'audio/m4a', 'audio/x-m4a', 'audio/aac'].includes(file.mimetype)) {
+      throw new BadRequestException('An M4A or AAC voice message is required');
+    }
+    if (!Number.isFinite(durationMs) || durationMs < 300 || durationMs > 120_000) {
+      throw new BadRequestException('Voice duration must be between 0.3 and 120 seconds');
+    }
+    const stored = await this.storage.storeBuffer(`messages/${conversationId}/${Date.now()}.m4a`, file.buffer, 'audio/mp4');
+    const message = await this.prisma.message.create({
+      data: {
+        conversationId,
+        senderId: userId,
+        messageType: MessageType.voice,
+        audioUrl: stored.url,
+        audioDurationMs: Math.round(durationMs)
+      },
+      include: messageInclude
+    });
+    await this.prisma.conversation.update({ where: { id: conversationId }, data: { updatedAt: new Date() } });
+    const members = await this.prisma.conversationMember.findMany({ where: { conversationId }, select: { userId: true } });
+    const recipients = members.map(({ userId: id }) => id).filter((id) => id !== userId);
+    await Promise.all(recipients.map((recipientId) => this.notifications.create({
+      recipientId, actorId: userId, type: NotificationType.message, title: '收到语音消息', body: '[语音]'
     })));
     this.realtime.broadcast(recipients, { type: 'message', conversationId, message });
     return message;

@@ -1,5 +1,6 @@
 import { PostType, PostVisibility } from '@prisma/client';
-import { IsDateString, IsEnum, IsOptional, IsString, IsUUID, Length } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsArray, IsDateString, IsEnum, IsOptional, IsString, IsUUID, Length } from 'class-validator';
 
 export class CreatePostDto {
   @IsOptional()
@@ -26,4 +27,23 @@ export class CreatePostDto {
   @IsOptional()
   @IsDateString()
   shotAt?: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(2, 120)
+  accessQuestion?: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(1, 120)
+  accessAnswer?: string;
+
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (Array.isArray(value)) return value;
+    try { return JSON.parse(value); } catch { return []; }
+  })
+  @IsArray()
+  @IsUUID('4', { each: true })
+  selectedViewerIds?: string[];
 }

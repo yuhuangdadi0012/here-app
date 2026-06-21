@@ -62,6 +62,8 @@ struct PostSummary: Decodable, Identifiable {
     let user: PostUser
     let place: PostPlace?
     let mediaAssets: [PostMedia]
+    let locked: Bool?
+    let accessQuestion: String?
 }
 
 struct PostCollection: Decodable {
@@ -107,6 +109,10 @@ struct SocialUser: Decodable, Identifiable {
     let avatarUrl: String?
     let bio: String?
     let city: String?
+    let hereId: String?
+    let gender: String?
+    let birthday: String?
+    let interests: [String]?
     let isFollowing: Bool?
     let followsYou: Bool?
 }
@@ -149,6 +155,9 @@ struct MessageItem: Decodable, Identifiable {
     let createdAt: String
     let sender: PostUser
     let post: PostSummary?
+    let messageType: String?
+    let audioUrl: String?
+    let audioDurationMs: Int?
 }
 
 struct MessageCollection: Decodable { let items: [MessageItem] }
@@ -176,6 +185,11 @@ struct NotificationItem: Decodable, Identifiable {
 struct NotificationCollection: Decodable {
     let items: [NotificationItem]
     let unreadCount: Int
+}
+
+struct PlacePostCollection: Decodable {
+    let place: Place
+    let items: [PostSummary]
 }
 
 struct FlexibleDouble: Codable, Hashable {
@@ -226,6 +240,22 @@ actor APIClient {
         return try await request(components.url!, as: PlaceCollection.self).items
     }
 
+    func placePosts(token: String?, placeId: UUID, query: String = "", sort: String = "newest", from: Date? = nil, to: Date? = nil) async throws -> [PostSummary] {
+        var components = URLComponents(url: baseURL.appendingPathComponent("posts/place/\(placeId.uuidString)"), resolvingAgainstBaseURL: false)!
+        var items = [URLQueryItem(name: "sort", value: sort)]
+        if !query.isEmpty { items.append(.init(name: "query", value: query)) }
+        if let from { items.append(.init(name: "from", value: from.ISO8601Format())) }
+        if let to { items.append(.init(name: "to", value: to.ISO8601Format())) }
+        components.queryItems = items
+        var request = URLRequest(url: components.url!)
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return try await self.request(request, as: PlacePostCollection.self).items
+    }
+
+    func unlockPost(token: String, postId: UUID, answer: String) async throws {
+        _ = try await authorizedJSONRequest(path: "posts/\(postId.uuidString)/unlock", token: token, body: ["answer": answer], as: UnlockResult.self)
+    }
+
     func nearbyPlaces(latitude: Double, longitude: Double, radiusKm: Double = 10) async throws -> [Place] {
         var components = URLComponents(url: baseURL.appendingPathComponent("places/nearby"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
@@ -246,7 +276,8 @@ actor APIClient {
         latitude: Double,
         longitude: Double,
         radiusKm: Double = 200,
-        timeRange: String = "all"
+        timeRange: String = "all",
+        token: String? = nil
     ) async throws -> [PostSummary] {
         var components = URLComponents(url: baseURL.appendingPathComponent("posts/nearby"), resolvingAgainstBaseURL: false)!
         components.queryItems = [
@@ -255,7 +286,9 @@ actor APIClient {
             URLQueryItem(name: "radiusKm", value: String(radiusKm)),
             URLQueryItem(name: "timeRange", value: timeRange)
         ]
-        return try await request(components.url!, as: PostCollection.self).items
+        var request = URLRequest(url: components.url!)
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return try await self.request(request, as: PostCollection.self).items
     }
 
     func followingFeed(token: String) async throws -> [PostSummary] {
@@ -272,6 +305,10 @@ actor APIClient {
         var request = URLRequest(url: baseURL.appendingPathComponent("users/me/stats"))
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return try await self.request(request, as: ProfileStats.self)
+    }
+
+    func me(token: String) async throws -> UserProfile {
+        try await authorizedRequest(path: "users/me", token: token, as: UserProfile.self)
     }
 
     func socialUsers(token: String, kind: String) async throws -> [SocialUser] {
@@ -366,6 +403,28 @@ actor APIClient {
         )
     }
 
+    func updateProfile(token: String, nickname: String, bio: String, gender: String, birthday: Date?, interests: [String]) async throws -> UserProfile {
+        var body: [String: Any] = ["nickname": nickname, "bio": bio, "gender": gender, "interests": interests]
+        if let birthday { body["birthday"] = birthday.ISO8601Format() }
+        return try await authorizedAnyJSONRequest(path: "users/me", token: token, method: "PATCH", body: body, as: UserProfile.self)
+    }
+
+    func uploadAvatar(token: String, data: Data) async throws -> UserProfile {
+        let boundary = "HereAvatar-\(UUID().uuidString)"
+        var body = Data()
+        body.append("--\(boundary)\r\n")
+        body.append("Content-Disposition: form-data; name=\"avatar\"; filename=\"avatar.jpg\"\r\n")
+        body.append("Content-Type: image/jpeg\r\n\r\n")
+        body.append(data)
+        body.append("\r\n--\(boundary)--\r\n")
+        var request = URLRequest(url: baseURL.appendingPathComponent("users/me/avatar"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return try await self.request(request, as: UserProfile.self)
+    }
+
     func report(token: String, targetType: String, targetId: UUID, reason: String) async throws {
         _ = try await authorizedAnyJSONRequest(
             path: "safety/reports",
@@ -416,6 +475,23 @@ actor APIClient {
         )
     }
 
+    func sendVoice(token: String, conversationId: UUID, data: Data, durationMs: Int) async throws -> MessageItem {
+        let boundary = "HereVoice-\(UUID().uuidString)"
+        var body = Data()
+        body.appendFormField("durationMs", value: String(durationMs), boundary: boundary)
+        body.append("--\(boundary)\r\n")
+        body.append("Content-Disposition: form-data; name=\"audio\"; filename=\"voice.m4a\"\r\n")
+        body.append("Content-Type: audio/mp4\r\n\r\n")
+        body.append(data)
+        body.append("\r\n--\(boundary)--\r\n")
+        var request = URLRequest(url: baseURL.appendingPathComponent("messages/conversations/\(conversationId.uuidString)/voice"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return try await self.request(request, as: MessageItem.self)
+    }
+
     nonisolated static func mediaURL(for path: String?) -> URL? {
         guard let path, !path.isEmpty else { return nil }
         if let absoluteURL = URL(string: path), absoluteURL.scheme != nil { return absoluteURL }
@@ -440,7 +516,10 @@ actor APIClient {
         description: String,
         visibility: String,
         placeId: UUID,
-        shotAt: Date
+        shotAt: Date,
+        accessQuestion: String? = nil,
+        accessAnswer: String? = nil,
+        selectedViewerIds: [UUID] = []
     ) async throws -> PostSummary {
         let boundary = "HereBoundary-\(UUID().uuidString)"
         var body = Data()
@@ -449,6 +528,12 @@ actor APIClient {
         body.appendFormField("description", value: description, boundary: boundary)
         body.appendFormField("visibility", value: visibility, boundary: boundary)
         body.appendFormField("shotAt", value: shotAt.ISO8601Format(), boundary: boundary)
+        if let accessQuestion { body.appendFormField("accessQuestion", value: accessQuestion, boundary: boundary) }
+        if let accessAnswer { body.appendFormField("accessAnswer", value: accessAnswer, boundary: boundary) }
+        if !selectedViewerIds.isEmpty {
+            let encoded = try JSONEncoder().encode(selectedViewerIds.map(\.uuidString))
+            body.appendFormField("selectedViewerIds", value: String(decoding: encoded, as: UTF8.self), boundary: boundary)
+        }
         body.append("--\(boundary)\r\n")
         body.append("Content-Disposition: form-data; name=\"media\"; filename=\"\(fileName)\"\r\n")
         body.append("Content-Type: \(mimeType)\r\n\r\n")
@@ -542,6 +627,7 @@ private struct ReportReference: Decodable { let id: UUID }
 private struct BlockResult: Decodable { let blocked: Bool }
 private struct DeletedResult: Decodable { let deleted: Bool }
 private struct UpdatedResult: Decodable { let updated: Int }
+private struct UnlockResult: Decodable { let unlocked: Bool }
 
 private struct ServerError: Decodable {
     let displayMessage: String

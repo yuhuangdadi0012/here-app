@@ -8,22 +8,109 @@ import { encodeGeohash } from './geohash';
 
 type NearbyRow = Place & { distanceMeters: number };
 
+interface AmapPoi {
+  name?: string;
+  type?: string;
+  location?: string;
+  pname?: string | string[];
+  cityname?: string | string[];
+  adname?: string | string[];
+  address?: string | string[];
+}
+
+interface AmapSearchResponse {
+  status?: string;
+  pois?: AmapPoi[];
+}
+
 @Injectable()
 export class PlacesService {
   constructor(private readonly prisma: PrismaService) {}
 
   async search(dto: SearchPlacesDto) {
-    const places = await this.prisma.place.findMany({
+    let places = await this.findLocalPlaces(dto);
+    if (places.length === 0) {
+      await this.importAmapPlaces(dto);
+      places = await this.findLocalPlaces(dto);
+    }
+
+    return { items: places.map((place) => this.toPublicPlace(place)) };
+  }
+
+  private findLocalPlaces(dto: SearchPlacesDto) {
+    return this.prisma.place.findMany({
       where: {
-        name: { contains: dto.query, mode: 'insensitive' },
+        OR: [
+          { name: { contains: dto.query, mode: 'insensitive' } },
+          { address: { contains: dto.query, mode: 'insensitive' } },
+          { district: { contains: dto.query, mode: 'insensitive' } },
+          { city: { contains: dto.query, mode: 'insensitive' } }
+        ],
         city: dto.city ? { equals: dto.city, mode: 'insensitive' } : undefined
       },
       orderBy: [{ popularityScore: 'desc' }, { name: 'asc' }],
       take: dto.limit,
       include: { _count: { select: { posts: true } } }
     });
+  }
 
-    return { items: places.map((place) => this.toPublicPlace(place)) };
+  private async importAmapPlaces(dto: SearchPlacesDto) {
+    const key = process.env.AMAP_WEB_SERVICE_KEY;
+    if (!key || key === 'replace-me') return;
+
+    const url = new URL('https://restapi.amap.com/v3/place/text');
+    url.searchParams.set('key', key);
+    url.searchParams.set('keywords', dto.query);
+    url.searchParams.set('offset', String(Math.min(dto.limit, 20)));
+    url.searchParams.set('page', '1');
+    url.searchParams.set('extensions', 'base');
+    if (dto.city) url.searchParams.set('city', dto.city);
+
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (!response.ok) return;
+      const payload = (await response.json()) as AmapSearchResponse;
+      if (payload.status !== '1') return;
+
+      for (const poi of payload.pois ?? []) {
+        const [longitude, latitude] = (poi.location ?? '').split(',').map(Number);
+        if (!poi.name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
+        const geohash = encodeGeohash(latitude, longitude);
+        const existing = await this.prisma.place.findFirst({
+          where: { name: poi.name, geohash: { startsWith: geohash.slice(0, 7) } }
+        });
+        if (existing) continue;
+
+        await this.prisma.place.create({
+          data: {
+            name: poi.name,
+            type: this.inferPlaceType(poi.type),
+            country: '中国',
+            province: this.amapText(poi.pname),
+            city: this.amapText(poi.cityname),
+            district: this.amapText(poi.adname),
+            address: this.amapText(poi.address),
+            latitude,
+            longitude,
+            geohash
+          }
+        });
+      }
+    } catch {
+      // Location search remains available from the local cache when AMap is unavailable.
+    }
+  }
+
+  private amapText(value?: string | string[]) {
+    return Array.isArray(value) ? value[0] : value || undefined;
+  }
+
+  private inferPlaceType(type?: string): PlaceType {
+    if (type?.includes('学校')) return PlaceType.school;
+    if (type?.includes('餐饮')) return PlaceType.restaurant;
+    if (type?.includes('风景') || type?.includes('景点')) return PlaceType.scenic_spot;
+    if (type?.includes('商务住宅') || type?.includes('楼宇')) return PlaceType.building;
+    return PlaceType.custom;
   }
 
   async nearby(dto: NearbyPlacesDto) {

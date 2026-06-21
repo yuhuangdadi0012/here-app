@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { UpdateMeDto } from './dto/update-me.dto';
@@ -54,6 +55,13 @@ export class UsersController {
   @UseGuards(JwtAuthGuard)
   async updateMe(@CurrentUser() user: SafeUser, @Body() dto: UpdateMeDto) {
     return this.usersService.updateProfile(user.id, dto);
+  }
+
+  @Post('me/avatar')
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(FileInterceptor('avatar', { limits: { fileSize: 8 * 1024 * 1024 } }))
+  updateAvatar(@CurrentUser() user: SafeUser, @UploadedFile() file?: Express.Multer.File) {
+    return this.usersService.updateAvatar(user.id, file);
   }
 
   @Delete('me')

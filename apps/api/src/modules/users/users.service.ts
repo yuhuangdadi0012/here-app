@@ -11,9 +11,12 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { UpdateMeDto } from './dto/update-me.dto';
+import { randomInt } from 'node:crypto';
+import { MediaStorageService } from '../media/media-storage.service';
 
 export type SafeUser = {
   id: string;
+  hereId: string | null;
   email: string | null;
   phone: string | null;
   nickname: string;
@@ -21,6 +24,9 @@ export type SafeUser = {
   bio: string | null;
   country: string | null;
   city: string | null;
+  gender: string | null;
+  birthday: Date | null;
+  interests: string[];
   defaultPrivacy: UserDefaultPrivacy;
   allowNearbyDiscovery: boolean;
   preciseLocationWarning: boolean;
@@ -35,7 +41,8 @@ export type SafeUser = {
 export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly notifications: NotificationsService
+    private readonly notifications: NotificationsService,
+    private readonly storage: MediaStorageService
   ) {}
 
   findById(id: string) {
@@ -57,6 +64,7 @@ export class UsersService {
   }) {
     return this.prisma.user.create({
       data: {
+        hereId: await this.nextHereId(),
         email: input.email,
         nickname: input.nickname,
         passwordHash: input.passwordHash
@@ -71,6 +79,9 @@ export class UsersService {
         nickname: dto.nickname,
         bio: dto.bio,
         avatarUrl: dto.avatarUrl,
+        gender: dto.gender,
+        birthday: dto.birthday ? new Date(dto.birthday) : undefined,
+        interests: dto.interests ? dto.interests.slice(0, 12) : undefined,
         country: dto.country,
         city: dto.city,
         defaultPrivacy: dto.defaultPrivacy,
@@ -82,6 +93,16 @@ export class UsersService {
     });
 
     return this.toSafeUser(updatedUser);
+  }
+
+  async updateAvatar(userId: string, file?: Express.Multer.File) {
+    if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      throw new BadRequestException('A JPEG, PNG or WebP avatar is required');
+    }
+    const extension = file.mimetype === 'image/png' ? 'png' : file.mimetype === 'image/webp' ? 'webp' : 'jpg';
+    const stored = await this.storage.storeBuffer(`avatars/${userId}/${Date.now()}.${extension}`, file.buffer, file.mimetype);
+    const user = await this.prisma.user.update({ where: { id: userId }, data: { avatarUrl: stored.url } });
+    return this.toSafeUser(user);
   }
 
   async profileStats(userId: string) {
@@ -196,7 +217,7 @@ export class UsersService {
     if (blocked) throw new ForbiddenException('Profile unavailable');
     const user = await this.prisma.user.findUnique({
       where: { id: targetUserId },
-      select: { id: true, nickname: true, avatarUrl: true, bio: true, city: true, country: true }
+      select: { id: true, hereId: true, nickname: true, avatarUrl: true, bio: true, city: true, country: true, gender: true, birthday: true, interests: true }
     });
     if (!user) throw new NotFoundException('User not found');
     const [stats, relation, posts] = await Promise.all([
@@ -251,6 +272,7 @@ export class UsersService {
   toSafeUser(user: User): SafeUser {
     return {
       id: user.id,
+      hereId: user.hereId,
       email: user.email,
       phone: user.phone,
       nickname: user.nickname,
@@ -258,6 +280,9 @@ export class UsersService {
       bio: user.bio,
       country: user.country,
       city: user.city,
+      gender: user.gender,
+      birthday: user.birthday,
+      interests: user.interests,
       defaultPrivacy: user.defaultPrivacy,
       allowNearbyDiscovery: user.allowNearbyDiscovery,
       preciseLocationWarning: user.preciseLocationWarning,
@@ -267,5 +292,13 @@ export class UsersService {
       createdAt: user.createdAt,
       updatedAt: user.updatedAt
     };
+  }
+
+  private async nextHereId() {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const hereId = String(randomInt(10_000_000, 99_999_999));
+      if (!await this.prisma.user.findUnique({ where: { hereId } })) return hereId;
+    }
+    throw new BadRequestException('Unable to allocate Here ID');
   }
 }

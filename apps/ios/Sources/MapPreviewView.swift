@@ -43,7 +43,16 @@ struct MapPreviewView: View {
                     }
                 }
             }
-            .task { await loadNearby(latitude: 31.2304, longitude: 121.4737) }
+            .task {
+                await loadNearby(latitude: 31.2304, longitude: 121.4737)
+#if DEBUG
+                if let qaQuery = ProcessInfo.processInfo.environment["HERE_QA_PLACE_QUERY"],
+                   let results = try? await APIClient.shared.searchPlaces(query: qaQuery),
+                   let place = results.first {
+                    selectedLocation = LocationSelection(place: place, posts: posts)
+                }
+#endif
+            }
             .task(id: searchText) {
                 let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { places = []; return }
@@ -185,7 +194,8 @@ struct MapPreviewView: View {
             let nearby = try await APIClient.shared.nearbyPosts(
                 latitude: latitude,
                 longitude: longitude,
-                radiusKm: 1800
+                radiusKm: 1800,
+                token: session.accessToken
             )
             posts = nearby.isEmpty
                 ? try await APIClient.shared.publicFeed(token: session.accessToken).filter { $0.latitude != nil && $0.longitude != nil }

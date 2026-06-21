@@ -1,4 +1,5 @@
-import { IsOptional, IsString, IsUUID, MaxLength, ValidateIf } from 'class-validator';
+import { MessageType } from '@prisma/client';
+import { IsEnum, IsOptional, IsString, IsUUID, MaxLength, ValidateIf } from 'class-validator';
 
 export class SendMessageDto {
   @IsOptional()
@@ -9,6 +10,10 @@ export class SendMessageDto {
   @IsOptional()
   @IsUUID()
   postId?: string;
+
+  @IsOptional()
+  @IsEnum(MessageType)
+  messageType?: MessageType;
 
   @ValidateIf((value) => !value.text && !value.postId)
   @IsString()

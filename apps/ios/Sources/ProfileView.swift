@@ -1,6 +1,8 @@
 import CoreLocation
 import MapKit
+import PhotosUI
 import SwiftUI
+import UIKit
 
 struct ProfileView: View {
     @EnvironmentObject private var session: AppSession
@@ -19,6 +21,7 @@ struct ProfileView: View {
     @State private var showsSettings = false
     @State private var showsPeopleDiscovery = false
     @State private var showsVisitors = false
+    @State private var showsEditProfile = false
     @State private var shouldFocusOnCurrentLocation = false
     @FocusState private var searchFieldIsFocused: Bool
 
@@ -44,8 +47,8 @@ struct ProfileView: View {
                         },
                         onSettings: { showsSettings = true }
                     )
-                    ProfileIdentityHeader(user: session.user, stats: stats) { kind in
-                        selectedSocialKind = kind
+                    ProfileIdentityHeader(user: session.user, stats: stats, onEdit: { showsEditProfile = true }) {
+                        selectedSocialKind = $0
                     }
                 }
                 .padding(.horizontal, 12)
@@ -81,6 +84,9 @@ struct ProfileView: View {
             }
             .sheet(isPresented: $showsVisitors) {
                 VisitorPrivacySheet()
+            }
+            .sheet(isPresented: $showsEditProfile) {
+                EditProfileSheet().environmentObject(session)
             }
         }
     }
@@ -326,9 +332,11 @@ struct ProfileView: View {
         do {
             async let loadedPosts = APIClient.shared.myPosts(token: token)
             async let loadedStats = APIClient.shared.profileStats(token: token)
-            let (newPosts, newStats) = try await (loadedPosts, loadedStats)
+            async let loadedUser = APIClient.shared.me(token: token)
+            let (newPosts, newStats, newUser) = try await (loadedPosts, loadedStats, loadedUser)
             posts = newPosts
             stats = newStats
+            session.applyProfile(newUser)
             fitAllMemories()
         } catch {
             errorMessage = error.localizedDescription
@@ -573,6 +581,10 @@ private struct PeopleDiscoverySheet: View {
                 avatarUrl: post.user.avatarUrl,
                 bio: nil,
                 city: post.place?.city,
+                hereId: nil,
+                gender: nil,
+                birthday: nil,
+                interests: nil,
                 isFollowing: followingIDs.contains(post.user.id),
                 followsYou: nil
             )
@@ -748,46 +760,42 @@ private struct ProfileTopActions: View {
 private struct ProfileIdentityHeader: View {
     let user: UserProfile?
     let stats: ProfileStats
+    let onEdit: () -> Void
     let onStat: (SocialKind) -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [.teal, Color(red: 0.94, green: 0.48, blue: 0.22)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 70, height: 70)
-                .overlay {
-                    Text(String(user?.nickname.prefix(1) ?? "H"))
-                        .font(.title.bold())
-                        .foregroundStyle(.white)
+        HStack(alignment: .top, spacing: 14) {
+            Button(action: onEdit) {
+                AsyncImage(url: APIClient.mediaURL(for: user?.avatarUrl)) { phase in
+                    if let image = phase.image { image.resizable().scaledToFill() }
+                    else {
+                        Circle().fill(LinearGradient(colors: [.teal, .orange], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .overlay { Text(String(user?.nickname.prefix(1) ?? "H")).font(.title.bold()).foregroundStyle(.white) }
+                    }
                 }
+                .frame(width: 78, height: 78).clipShape(Circle())
+                .overlay { Circle().stroke(.white.opacity(0.8), lineWidth: 2) }
+            }.buttonStyle(.plain)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("ID \(user?.id.uuidString.prefix(8).lowercased() ?? "new-user")")
-                    .font(.system(size: 9, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text(user?.nickname ?? "Here 用户")
-                    .font(.subheadline.bold())
-                    .lineLimit(1)
-            }
-            .frame(width: 86, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 0) {
-                    ProfileStat(value: stats.followers, label: "粉丝") { onStat(.followers) }
-                    ProfileStat(value: stats.following, label: "关注") { onStat(.following) }
-                    ProfileStat(value: stats.mutuals, label: "互关") { onStat(.mutuals) }
-                    ProfileStat(value: stats.likes, label: "获赞") { onStat(.likes) }
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .top, spacing: 8) {
+                    Button(action: onEdit) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(user?.nickname ?? "Here 用户").font(.headline).lineLimit(1)
+                            Text("ID \(user?.hereId ?? user?.id.uuidString.prefix(8).lowercased() ?? "new-user")")
+                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }.buttonStyle(.plain).frame(width: 112, alignment: .leading)
+                    HStack(spacing: 0) {
+                        ProfileStat(value: stats.followers, label: "粉丝") { onStat(.followers) }
+                        ProfileStat(value: stats.following, label: "关注") { onStat(.following) }
+                        ProfileStat(value: stats.mutuals, label: "互关") { onStat(.mutuals) }
+                        ProfileStat(value: stats.likes, label: "获赞") { onStat(.likes) }
+                    }
                 }
                 Text(user?.bio?.isEmpty == false ? user?.bio ?? "" : "把去过的地方，慢慢留成一张地图。")
-                    .font(.subheadline.weight(.medium))
-                    .lineLimit(2)
+                    .font(.subheadline.weight(.medium)).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, 14)
@@ -802,6 +810,85 @@ private struct ProfileIdentityHeader: View {
     }
 }
 
+private struct EditProfileSheet: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var nickname = ""
+    @State private var bio = ""
+    @State private var gender = "unspecified"
+    @State private var birthday = Calendar.current.date(byAdding: .year, value: -25, to: Date()) ?? Date()
+    @State private var interests = ""
+    @State private var avatarItem: PhotosPickerItem?
+    @State private var notice: String?
+    @State private var isSaving = false
+
+    var body: some View {
+        let avatarURL = APIClient.mediaURL(for: session.user?.avatarUrl)
+        let avatarInitial = String(nickname.prefix(1))
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Spacer()
+                        PhotosPicker(selection: $avatarItem, matching: .images) {
+                            VStack(spacing: 8) {
+                                AsyncImage(url: avatarURL) { phase in
+                                    if let image = phase.image { image.resizable().scaledToFill() }
+                                    else { Circle().fill(.teal.gradient).overlay { Text(avatarInitial).font(.title).foregroundStyle(.white) } }
+                                }
+                                .frame(width: 88, height: 88).clipShape(Circle())
+                                Text("更换头像").font(.caption).foregroundStyle(.teal)
+                            }
+                        }
+                        Spacer()
+                    }
+                }
+                Section("基本资料") {
+                    TextField("用户名", text: $nickname)
+                    LabeledContent("Here ID", value: session.user?.hereId ?? "自动生成")
+                    TextField("个性签名", text: $bio, axis: .vertical).lineLimit(2...4)
+                    Picker("性别", selection: $gender) {
+                        Text("不公开").tag("unspecified"); Text("女").tag("female"); Text("男").tag("male"); Text("其他").tag("other")
+                    }
+                    DatePicker("生日", selection: $birthday, in: ...Date(), displayedComponents: .date)
+                }
+                Section("兴趣画像") {
+                    TextField("旅行、摄影、校园、美食", text: $interests)
+                    Text("用顿号或逗号分隔，用于优化附近和推荐内容。").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("编辑资料")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(isSaving ? "保存中" : "保存") { Task { await save() } }.disabled(isSaving || nickname.isEmpty) }
+            }
+            .task { load() }
+            .alert("保存失败", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) { Button("知道了") {} } message: { Text(notice ?? "") }
+        }
+    }
+
+    private func load() {
+        nickname = session.user?.nickname ?? ""
+        bio = session.user?.bio ?? ""
+        gender = session.user?.gender ?? "unspecified"
+        interests = (session.user?.interests ?? []).joined(separator: "、")
+        if let raw = session.user?.birthday, let date = ISO8601DateFormatter().date(from: raw) { birthday = date }
+    }
+
+    @MainActor private func save() async {
+        guard let token = session.accessToken else { return }
+        isSaving = true; defer { isSaving = false }
+        do {
+            if let avatarItem, let data = try await avatarItem.loadTransferable(type: Data.self), let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.82) {
+                session.applyProfile(try await APIClient.shared.uploadAvatar(token: token, data: jpeg))
+            }
+            let tags = interests.components(separatedBy: CharacterSet(charactersIn: "、,， ")).filter { !$0.isEmpty }
+            session.applyProfile(try await APIClient.shared.updateProfile(token: token, nickname: nickname, bio: bio, gender: gender, birthday: birthday, interests: tags))
+            dismiss()
+        } catch { notice = error.localizedDescription }
+    }
+}
+
 private struct ProfileStat: View {
     let value: Int
     let label: String
@@ -811,7 +898,9 @@ private struct ProfileStat: View {
         Button(action: action) {
             VStack(spacing: 2) {
                 Text(value.compactCount)
-                    .font(.headline)
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
                 Text(label)
                     .font(.caption)
                     .foregroundStyle(.secondary)

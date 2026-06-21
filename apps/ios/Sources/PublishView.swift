@@ -23,6 +23,10 @@ struct PublishView: View {
     @State private var isSearching = false
     @State private var isPublishing = false
     @State private var notice: Notice?
+    @State private var accessQuestion = ""
+    @State private var accessAnswer = ""
+    @State private var friends: [SocialUser] = []
+    @State private var selectedViewerIds = Set<UUID>()
 
     var body: some View {
         NavigationStack {
@@ -55,6 +59,10 @@ struct PublishView: View {
             }
             .task(id: selectedMedia) { await loadMedia() }
             .task(id: placeQuery) { await searchPlaces() }
+            .task {
+                locationManager.requestLocation()
+                if let token = session.accessToken { friends = (try? await APIClient.shared.socialUsers(token: token, kind: "following")) ?? [] }
+            }
             .onChange(of: locationManager.location) { _, location in
                 guard let coordinate = location?.coordinate else { return }
                 cameraPosition = .region(.init(center: coordinate, span: .init(latitudeDelta: 0.06, longitudeDelta: 0.06)))
@@ -157,8 +165,25 @@ struct PublishView: View {
                     Picker("可见范围", selection: $visibility) {
                         Text("仅自己").tag("private")
                         Text("公开审核").tag("public")
+                        Text("回答问题查看").tag("answer_required")
+                        Text("指定谁可看").tag("selected_friends")
                     }
                     .pickerStyle(.menu)
+                }
+
+                if visibility == "answer_required" {
+                    TextField("设置问题，例如：班主任的名字", text: $accessQuestion).textFieldStyle(.roundedBorder)
+                    SecureField("正确答案", text: $accessAnswer).textFieldStyle(.roundedBorder)
+                } else if visibility == "selected_friends" {
+                    Menu {
+                        ForEach(friends) { friend in
+                            Button {
+                                if selectedViewerIds.contains(friend.id) { selectedViewerIds.remove(friend.id) } else { selectedViewerIds.insert(friend.id) }
+                            } label: { Label(friend.nickname, systemImage: selectedViewerIds.contains(friend.id) ? "checkmark.circle.fill" : "circle") }
+                        }
+                    } label: {
+                        Label(selectedViewerIds.isEmpty ? "选择可查看的人" : "已选择 \(selectedViewerIds.count) 人", systemImage: "person.2.fill")
+                    }
                 }
 
                 Button { Task { await publish() } } label: {
@@ -170,11 +195,11 @@ struct PublishView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.teal)
-                .disabled(mediaData == nil || selectedPlace == nil || caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPublishing)
+                .disabled(mediaData == nil || selectedPlace == nil || caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPublishing || (visibility == "answer_required" && (accessQuestion.isEmpty || accessAnswer.isEmpty)) || (visibility == "selected_friends" && selectedViewerIds.isEmpty))
             }
             .padding(15)
         }
-        .frame(maxHeight: 285)
+        .frame(maxHeight: 430)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
 
@@ -234,7 +259,10 @@ struct PublishView: View {
                 description: caption,
                 visibility: visibility,
                 placeId: selectedPlace.id,
-                shotAt: shotAt
+                shotAt: shotAt,
+                accessQuestion: visibility == "answer_required" ? accessQuestion : nil,
+                accessAnswer: visibility == "answer_required" ? accessAnswer : nil,
+                selectedViewerIds: Array(selectedViewerIds)
             )
             notice = Notice(
                 title: "已经留在这里",
@@ -257,6 +285,9 @@ struct PublishView: View {
         places = []
         selectedPlace = nil
         visibility = "private"
+        accessQuestion = ""
+        accessAnswer = ""
+        selectedViewerIds = []
         shotAt = Date()
     }
 

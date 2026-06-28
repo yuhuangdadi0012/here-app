@@ -2,12 +2,15 @@ import Foundation
 
 enum APIError: LocalizedError {
     case invalidResponse
+    case unauthorized(String)
     case server(String)
 
     var errorDescription: String? {
         switch self {
         case .invalidResponse:
             return "服务响应异常，请稍后再试。"
+        case .unauthorized(let message):
+            return message
         case .server(let message):
             return message
         }
@@ -264,6 +267,22 @@ actor APIClient {
             URLQueryItem(name: "radiusKm", value: String(radiusKm))
         ]
         return try await request(components.url!, as: PlaceCollection.self).items
+    }
+
+    func createCustomPlace(token: String, name: String, latitude: Double, longitude: Double) async throws -> Place {
+        try await authorizedAnyJSONRequest(
+            path: "places/custom",
+            token: token,
+            method: "POST",
+            body: [
+                "name": name,
+                "type": "custom",
+                "latitude": latitude,
+                "longitude": longitude,
+                "address": String(format: "%.5f, %.5f", latitude, longitude)
+            ],
+            as: Place.self
+        )
     }
 
     func publicFeed(token: String? = nil) async throws -> [PostSummary] {
@@ -615,6 +634,9 @@ actor APIClient {
         guard (200..<300).contains(response.statusCode) else {
             let message = (try? decoder.decode(ServerError.self, from: data).displayMessage)
                 ?? "服务暂时不可用。"
+            if response.statusCode == 401 {
+                throw APIError.unauthorized(message)
+            }
             throw APIError.server(message)
         }
 

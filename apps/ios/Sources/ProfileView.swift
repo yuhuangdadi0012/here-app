@@ -11,7 +11,11 @@ struct ProfileView: View {
     @State private var stats = ProfileStats.empty
     @State private var cameraPosition: MapCameraPosition = .region(Self.chinaRegion)
     @State private var visibleRegion = Self.chinaRegion
+    @State private var mapFitID = UUID()
     @State private var selectedGroup: MemoryMapGroup?
+    @State private var selectedStory: TravelStory?
+    @State private var selectedPost: PostSummary?
+    @State private var showsGlobe = true
     @State private var searchText = ""
     @State private var isSearching = false
     @State private var usesSatelliteMap = false
@@ -41,6 +45,7 @@ struct ProfileView: View {
                         onVisitors: { showsVisitors = true },
                         onSearch: {
                             withAnimation(.snappy) {
+                                showsGlobe = false
                                 isSearching = true
                                 searchFieldIsFocused = true
                             }
@@ -55,6 +60,17 @@ struct ProfileView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .task(id: session.accessToken) { await loadProfile() }
+            .onAppear {
+                if !posts.isEmpty {
+                    fitAllMemories()
+                }
+            }
+            .onChange(of: posts.count) { _, count in
+                guard count > 0 else { return }
+                DispatchQueue.main.async {
+                    fitAllMemories()
+                }
+            }
             .onChange(of: locationManager.location) { _, location in
                 guard shouldFocusOnCurrentLocation, let coordinate = location?.coordinate else { return }
                 shouldFocusOnCurrentLocation = false
@@ -68,7 +84,20 @@ struct ProfileView: View {
                 }
             }
             .sheet(item: $selectedGroup) { group in
-                MemoryGroupSheet(group: group)
+                MemoryGroupSheet(group: group, onOpenPost: { post in
+                    selectedGroup = nil
+                    selectedPost = post
+                })
+            }
+            .sheet(item: $selectedStory) { story in
+                TravelStorySheet(story: story) { post in
+                    selectedStory = nil
+                    selectedPost = post
+                }
+            }
+            .fullScreenCover(item: $selectedPost) { post in
+                PostDetailView(post: post)
+                    .environmentObject(session)
             }
             .sheet(item: $selectedSocialKind) { kind in
                 SocialListSheet(kind: kind)
@@ -93,7 +122,16 @@ struct ProfileView: View {
 
     private var mapSection: some View {
         ZStack {
-            styledMap
+            if showsGlobe {
+                ProfileGlobeView(groups: memoryGroups) { group in
+                    selectedGroup = group
+                } onCluster: { cluster in
+                    showsGlobe = false
+                    focus(on: cluster)
+                }
+            } else {
+                styledMap
+            }
 
             if isLoading && posts.isEmpty {
                 VStack(spacing: 12) {
@@ -112,6 +150,16 @@ struct ProfileView: View {
         .overlay(alignment: .bottom) {
             if isSearching { searchPanel }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !isSearching && !travelStories.isEmpty {
+                TravelStoryRail(stories: travelStories) { story in
+                    showsGlobe = false
+                    selectedStory = story
+                    focus(on: story)
+                }
+                .padding(.bottom, 84)
+            }
+        }
         .overlay(alignment: .top) {
             if let errorMessage {
                 Label(errorMessage, systemImage: "wifi.exclamationmark")
@@ -128,7 +176,7 @@ struct ProfileView: View {
     @ViewBuilder
     private var styledMap: some View {
         if usesSatelliteMap {
-            memoryMap.mapStyle(.hybrid(elevation: .realistic))
+            memoryMap.mapStyle(.hybrid(elevation: .flat))
         } else {
             memoryMap.mapStyle(.standard(elevation: .realistic))
         }
@@ -137,6 +185,20 @@ struct ProfileView: View {
     private var memoryMap: some View {
         Map(position: $cameraPosition, interactionModes: .all) {
             UserAnnotation()
+            if let selectedStory {
+                MapPolyline(coordinates: selectedStory.coordinates)
+                    .stroke(.teal.opacity(0.82), style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+                ForEach(Array(selectedStory.posts.enumerated()), id: \.element.id) { index, post in
+                    if let coordinate = post.coordinate {
+                        Annotation("第 \(index + 1) 站", coordinate: coordinate, anchor: .center) {
+                            Button { selectedPost = post } label: {
+                                StoryStepMarker(index: index + 1, post: post)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
             ForEach(mapClusters) { cluster in
                 Annotation(cluster.title, coordinate: cluster.coordinate, anchor: .bottom) {
                     MapPhotoMarker(cluster: cluster) {
@@ -156,6 +218,7 @@ struct ProfileView: View {
             MapCompass()
             MapScaleView()
         }
+        .id(mapFitID)
     }
 
     private var footprintBadge: some View {
@@ -171,15 +234,24 @@ struct ProfileView: View {
     private var mapControls: some View {
         VStack(spacing: 0) {
             Button {
-                usesSatelliteMap.toggle()
+                if showsGlobe {
+                    showsGlobe = false
+                    fitAllMemories()
+                } else {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        usesSatelliteMap.toggle()
+                    }
+                    fitAllMemories()
+                }
             } label: {
-                Image(systemName: usesSatelliteMap ? "map.fill" : "square.3.layers.3d")
+                Image(systemName: showsGlobe ? "map.fill" : (usesSatelliteMap ? "map.fill" : "square.3.layers.3d"))
             }
-            .accessibilityLabel(usesSatelliteMap ? "切换标准地图" : "切换卫星地图")
+            .accessibilityLabel(showsGlobe ? "切换平面地图" : (usesSatelliteMap ? "切换标准地图" : "切换卫星地图"))
 
             Divider().padding(.horizontal, 9)
 
             Button {
+                showsGlobe = false
                 shouldFocusOnCurrentLocation = true
                 locationManager.requestLocation()
                 if let coordinate = locationManager.location?.coordinate {
@@ -201,11 +273,12 @@ struct ProfileView: View {
             Divider().padding(.horizontal, 9)
 
             Button {
-                fitAllMemories()
+                selectedStory = nil
+                showsGlobe = true
             } label: {
                 Image(systemName: "globe.asia.australia.fill")
             }
-            .accessibilityLabel("查看全部足迹")
+            .accessibilityLabel("查看地球足迹")
         }
         .font(.title3)
         .foregroundStyle(.primary)
@@ -218,6 +291,7 @@ struct ProfileView: View {
     private var searchButton: some View {
         Button {
             withAnimation(.snappy) {
+                showsGlobe = false
                 isSearching = true
                 searchFieldIsFocused = true
             }
@@ -310,8 +384,8 @@ struct ProfileView: View {
     }
 
     private var mapClusters: [MemoryMapCluster] {
-        let longitudeCell = max(0.12, visibleRegion.span.longitudeDelta / 5)
-        let latitudeCell = max(0.1, visibleRegion.span.latitudeDelta / 7)
+        let longitudeCell = max(0.28, visibleRegion.span.longitudeDelta / 3.2)
+        let latitudeCell = max(0.24, visibleRegion.span.latitudeDelta / 4.2)
         let grouped = Dictionary(grouping: memoryGroups) { group in
             let column = Int(floor(group.coordinate.longitude / longitudeCell))
             let row = Int(floor(group.coordinate.latitude / latitudeCell))
@@ -320,6 +394,10 @@ struct ProfileView: View {
         return grouped.map { key, groups in
             MemoryMapCluster(id: key, groups: groups)
         }
+    }
+
+    private var travelStories: [TravelStory] {
+        TravelStory.makeStories(from: posts)
     }
 
     @MainActor
@@ -337,14 +415,17 @@ struct ProfileView: View {
             posts = newPosts
             stats = newStats
             session.applyProfile(newUser)
-            fitAllMemories()
+            DispatchQueue.main.async {
+                fitAllMemories()
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    private func fitAllMemories() {
-        let groups = memoryGroups
+    private func fitAllMemories(includeOutliers: Bool = false) {
+        let allGroups = memoryGroups
+        let groups = includeOutliers ? allGroups : densestLongitudeGroups(from: allGroups)
         guard !groups.isEmpty else {
             cameraPosition = .region(Self.chinaRegion)
             return
@@ -353,21 +434,70 @@ struct ProfileView: View {
         let latitudes = groups.map(\.coordinate.latitude)
         let longitudes = groups.map(\.coordinate.longitude)
         let latitudeRange = (latitudes.max() ?? 0) - (latitudes.min() ?? 0)
-        let longitudeRange = (longitudes.max() ?? 0) - (longitudes.min() ?? 0)
+        var longitudeFit = shortestLongitudeFit(for: longitudes)
+        let latitudeSpan = min(150, max(0.4, latitudeRange * 1.75))
+        longitudeFit.span = min(330, max(0.4, longitudeFit.span * 1.22))
         let region = MKCoordinateRegion(
             center: CLLocationCoordinate2D(
-                latitude: ((latitudes.max() ?? 0) + (latitudes.min() ?? 0)) / 2,
-                longitude: ((longitudes.max() ?? 0) + (longitudes.min() ?? 0)) / 2
+                latitude: ((latitudes.max() ?? 0) + (latitudes.min() ?? 0)) / 2 + latitudeSpan * 0.18,
+                longitude: longitudeFit.center
             ),
-            span: MKCoordinateSpan(
-                latitudeDelta: min(160, max(0.12, latitudeRange * 1.55)),
-                longitudeDelta: min(340, max(0.12, longitudeRange * 1.35))
-            )
+            span: MKCoordinateSpan(latitudeDelta: latitudeSpan, longitudeDelta: longitudeFit.span)
         )
         withAnimation(.easeInOut(duration: 0.6)) {
             cameraPosition = .region(region)
             visibleRegion = region
+            mapFitID = UUID()
         }
+    }
+
+    private func shortestLongitudeFit(for longitudes: [Double]) -> (center: Double, span: Double) {
+        let normalized = longitudes.map { longitude in
+            let value = longitude.truncatingRemainder(dividingBy: 360)
+            return value < 0 ? value + 360 : value
+        }.sorted()
+        guard normalized.count > 1 else { return (longitudes.first ?? 104.2, 1) }
+
+        var largestGap = -Double.infinity
+        var gapEndIndex = 0
+        for index in normalized.indices {
+            let nextIndex = normalized.index(after: index) == normalized.endIndex ? normalized.startIndex : normalized.index(after: index)
+            let next = nextIndex == normalized.startIndex ? normalized[nextIndex] + 360 : normalized[nextIndex]
+            let gap = next - normalized[index]
+            if gap > largestGap {
+                largestGap = gap
+                gapEndIndex = nextIndex
+            }
+        }
+
+        let start = normalized[gapEndIndex]
+        let span = 360 - largestGap
+        let rawCenter = start + span / 2
+        let wrappedCenter = rawCenter.truncatingRemainder(dividingBy: 360)
+        return (wrappedCenter > 180 ? wrappedCenter - 360 : wrappedCenter, span)
+    }
+
+    private func densestLongitudeGroups(from groups: [MemoryMapGroup]) -> [MemoryMapGroup] {
+        guard groups.count >= 8 else { return groups }
+        let targetCount = max(1, Int((Double(groups.count) * 0.86).rounded(.up)))
+        let normalized = groups.map { group -> (group: MemoryMapGroup, longitude: Double) in
+            let value = group.coordinate.longitude.truncatingRemainder(dividingBy: 360)
+            return (group, value < 0 ? value + 360 : value)
+        }.sorted { $0.longitude < $1.longitude }
+        let wrapped = normalized + normalized.map { ($0.group, $0.longitude + 360) }
+
+        var bestStart = 0
+        var bestSpan = Double.infinity
+        for start in normalized.indices {
+            let end = start + targetCount - 1
+            guard end < wrapped.count else { break }
+            let span = wrapped[end].longitude - wrapped[start].longitude
+            if span < bestSpan {
+                bestSpan = span
+                bestStart = start
+            }
+        }
+        return Array(wrapped[bestStart..<(bestStart + targetCount)]).map(\.group)
     }
 
     private func focus(on group: MemoryMapGroup) {
@@ -397,6 +527,14 @@ struct ProfileView: View {
             )
         )
         withAnimation(.easeInOut(duration: 0.55)) {
+            cameraPosition = .region(region)
+            visibleRegion = region
+        }
+    }
+
+    private func focus(on story: TravelStory) {
+        guard let region = story.region else { return }
+        withAnimation(.easeInOut(duration: 0.65)) {
             cameraPosition = .region(region)
             visibleRegion = region
         }
@@ -984,13 +1122,13 @@ private struct MapPhotoMarker: View {
     let cluster: MemoryMapCluster
     let action: () -> Void
 
-    private var markerSize: CGSize {
-        cluster.groups.count > 1 ? CGSize(width: 58, height: 66) : CGSize(width: 46, height: 54)
+    private var markerSize: CGFloat {
+        cluster.groups.count > 1 ? 58 : 48
     }
 
     var body: some View {
         Button(action: action) {
-            ZStack(alignment: .bottomLeading) {
+            ZStack(alignment: .bottomTrailing) {
                 AsyncImage(url: cluster.previewURL) { phase in
                     if let image = phase.image {
                         image.resizable().scaledToFill()
@@ -999,10 +1137,8 @@ private struct MapPhotoMarker: View {
                             .overlay { Image(systemName: "photo").foregroundStyle(.white) }
                     }
                 }
-                .frame(width: markerSize.width, height: markerSize.height)
+                .frame(width: markerSize, height: markerSize)
                 .clipped()
-
-                LinearGradient(colors: [.clear, .black.opacity(0.62)], startPoint: .center, endPoint: .bottom)
 
                 HStack(spacing: 3) {
                     if cluster.containsVideo { Image(systemName: "play.fill") }
@@ -1010,13 +1146,16 @@ private struct MapPhotoMarker: View {
                 }
                 .font(.caption2.bold())
                 .foregroundStyle(.white)
-                .padding(5)
+                .frame(minWidth: 20, minHeight: 20)
+                .padding(.horizontal, 4)
+                .background(.black.opacity(0.58), in: Capsule())
+                .overlay { Capsule().stroke(.white.opacity(0.82), lineWidth: 1) }
+                .offset(x: 6, y: 5)
             }
-            .frame(width: markerSize.width, height: markerSize.height)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(width: markerSize, height: markerSize)
+            .clipShape(Circle())
             .overlay {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(.white, lineWidth: 3)
+                Circle().stroke(.white, lineWidth: 3)
             }
             .shadow(color: .black.opacity(0.28), radius: 5, y: 3)
         }
@@ -1025,9 +1164,353 @@ private struct MapPhotoMarker: View {
     }
 }
 
+private struct ProfileGlobeView: View {
+    let groups: [MemoryMapGroup]
+    let onGroup: (MemoryMapGroup) -> Void
+    let onCluster: (MemoryMapCluster) -> Void
+    @State private var position: MapCameraPosition = .automatic
+
+    private var center: CLLocationCoordinate2D {
+        guard !groups.isEmpty else { return CLLocationCoordinate2D(latitude: 28, longitude: 110) }
+        let latitudes = groups.map(\.coordinate.latitude)
+        let longitudes = groups.map(\.coordinate.longitude)
+        return CLLocationCoordinate2D(
+            latitude: ((latitudes.min() ?? 0) + (latitudes.max() ?? 0)) / 2,
+            longitude: longitudes.reduce(0, +) / Double(longitudes.count)
+        )
+    }
+
+    private var initialPosition: MapCameraPosition {
+        .camera(MapCamera(centerCoordinate: center, distance: 62_000_000, heading: 0, pitch: 0))
+    }
+
+    private var clusters: [MemoryMapCluster] {
+        let grouped = Dictionary(grouping: groups) { group in
+            let lon = normalized(group.coordinate.longitude)
+            let row = Int(floor(group.coordinate.latitude / 7))
+            let column = Int(floor(lon / 7))
+            return "\(row):\(column)"
+        }
+        return grouped.map { key, groups in MemoryMapCluster(id: "globe-\(key)", groups: groups) }
+    }
+
+    var body: some View {
+        Map(position: $position, interactionModes: .all) {
+            ForEach(clusters) { cluster in
+                Annotation(cluster.title, coordinate: cluster.coordinate, anchor: .center) {
+                    MapPhotoMarker(cluster: cluster) {
+                        if cluster.groups.count == 1, let group = cluster.groups.first {
+                            onGroup(group)
+                        } else {
+                            onCluster(cluster)
+                        }
+                    }
+                    .scaleEffect(cluster.groups.count > 1 ? 0.8 : 0.68)
+                }
+            }
+        }
+        .mapStyle(.hybrid(elevation: .realistic))
+        .mapControls {
+            MapCompass()
+            MapScaleView()
+        }
+        .saturation(1.16)
+        .contrast(1.04)
+        .overlay {
+            LinearGradient(
+                colors: [.black.opacity(0.3), .clear, .black.opacity(0.16)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+        }
+        .onAppear { position = initialPosition }
+        .onChange(of: groups.count) { _, _ in position = initialPosition }
+    }
+
+    private func normalized(_ longitude: Double) -> Double {
+        let value = longitude.truncatingRemainder(dividingBy: 360)
+        return value < 0 ? value + 360 : value
+    }
+}
+
+private struct TravelStory: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let posts: [PostSummary]
+
+    var coordinates: [CLLocationCoordinate2D] {
+        posts.compactMap(\.coordinate)
+    }
+
+    var region: MKCoordinateRegion? {
+        let coordinates = coordinates
+        guard !coordinates.isEmpty else { return nil }
+        let latitudes = coordinates.map(\.latitude)
+        let longitudes = coordinates.map(\.longitude)
+        let latitudeDelta = (latitudes.max() ?? 0) - (latitudes.min() ?? 0)
+        let longitudeDelta = (longitudes.max() ?? 0) - (longitudes.min() ?? 0)
+        return MKCoordinateRegion(
+            center: CLLocationCoordinate2D(
+                latitude: ((latitudes.max() ?? 0) + (latitudes.min() ?? 0)) / 2 + min(150, max(0.45, latitudeDelta * 1.7)) * 0.22,
+                longitude: ((longitudes.max() ?? 0) + (longitudes.min() ?? 0)) / 2
+            ),
+            span: MKCoordinateSpan(
+                latitudeDelta: min(150, max(0.45, latitudeDelta * 1.7)),
+                longitudeDelta: min(330, max(0.45, longitudeDelta * 1.45))
+            )
+        )
+    }
+
+    var distanceKm: Int {
+        let coordinates = coordinates
+        guard coordinates.count > 1 else { return 0 }
+        let total = zip(coordinates, coordinates.dropFirst()).reduce(0.0) { result, pair in
+            result + Self.distanceKm(from: pair.0, to: pair.1)
+        }
+        return Int(total.rounded())
+    }
+
+    var dayCount: Int {
+        let dates = posts.compactMap(\.memoryDate)
+        guard let first = dates.min(), let last = dates.max() else { return 1 }
+        return max(1, Calendar.current.dateComponents([.day], from: first, to: last).day ?? 1) + 1
+    }
+
+    var publicCount: Int {
+        posts.filter { $0.visibility == "public" && $0.status == "published" }.count
+    }
+
+    var privateCount: Int {
+        posts.filter { $0.visibility != "public" || $0.status != "published" }.count
+    }
+
+    var coverURL: URL? {
+        posts.first?.mediaAssets.first?.displayURL
+    }
+
+    static func makeStories(from posts: [PostSummary]) -> [TravelStory] {
+        let routePosts = posts
+            .filter { $0.coordinate != nil && $0.status != "deleted" }
+            .sorted { ($0.shotAt ?? $0.publishedAt ?? $0.createdAt) < ($1.shotAt ?? $1.publishedAt ?? $1.createdAt) }
+        guard routePosts.count >= 2 else { return [] }
+
+        let fullTitle = routePosts.compactMap { $0.place?.province }.uniqued().prefix(3).joined(separator: " - ")
+        var stories = [
+            TravelStory(
+                id: "all-footprints",
+                title: fullTitle.isEmpty ? "我的旅行足迹" : fullTitle,
+                subtitle: "全部照片和视频串成的路线",
+                posts: routePosts
+            )
+        ]
+
+        let groupedByProvince = Dictionary(grouping: routePosts) { post in
+            post.place?.province ?? post.place?.city ?? "未知路线"
+        }
+        let provinceStories = groupedByProvince.values.compactMap { group -> TravelStory? in
+            let ordered = group.sorted { ($0.shotAt ?? $0.createdAt) < ($1.shotAt ?? $1.createdAt) }
+            guard ordered.count >= 2, let name = ordered.first?.place?.province ?? ordered.first?.place?.city else { return nil }
+            return TravelStory(
+                id: "province-\(name)",
+                title: "\(name) 旅行",
+                subtitle: "这一段里的公开与私密回忆",
+                posts: ordered
+            )
+        }
+        .sorted { $0.posts.count > $1.posts.count }
+
+        stories.append(contentsOf: provinceStories.prefix(5))
+        return stories
+    }
+
+    private static func distanceKm(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D) -> Double {
+        let radians = { (degrees: Double) in degrees * .pi / 180 }
+        let latitudeDelta = radians(to.latitude - from.latitude)
+        let longitudeDelta = radians(to.longitude - from.longitude)
+        let startLatitude = radians(from.latitude)
+        let endLatitude = radians(to.latitude)
+        let a = sin(latitudeDelta / 2) * sin(latitudeDelta / 2)
+            + cos(startLatitude) * cos(endLatitude) * sin(longitudeDelta / 2) * sin(longitudeDelta / 2)
+        return 6371 * 2 * atan2(sqrt(a), sqrt(1 - a))
+    }
+}
+
+private struct TravelStoryRail: View {
+    let stories: [TravelStory]
+    let onSelect: (TravelStory) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("旅行故事", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                    .font(.headline)
+                Spacer()
+                Text("照片/视频可点开")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(stories) { story in
+                        Button { onSelect(story) } label: {
+                            TravelStoryCard(story: story)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 12)
+    }
+}
+
+private struct TravelStoryCard: View {
+    let story: TravelStory
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AsyncImage(url: story.coverURL) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() }
+                else { LinearGradient(colors: [.teal, .orange], startPoint: .topLeading, endPoint: .bottomTrailing) }
+            }
+            .frame(width: 58, height: 58)
+            .clipShape(Circle())
+            .overlay { Circle().stroke(.white.opacity(0.82), lineWidth: 2) }
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "play.fill")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(.black.opacity(0.54), in: Circle())
+                    .padding(4)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(story.title)
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+                Text("\(story.posts.count) 段 · \(story.dayCount) 天 · \(story.distanceKm) km")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text("\(story.publicCount) 公开 · \(story.privateCount) 私密/审核")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.teal)
+            }
+            .frame(width: 150, alignment: .leading)
+        }
+        .padding(8)
+        .background(Color.white.opacity(0.72), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+}
+
+private struct StoryStepMarker: View {
+    let index: Int
+    let post: PostSummary
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() }
+                else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
+            }
+            .frame(width: 48, height: 48)
+            .clipShape(Circle())
+            .overlay { Circle().stroke(.white, lineWidth: 3) }
+
+            Text("\(index)")
+                .font(.caption2.bold())
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(.teal, in: Circle())
+                .overlay { Circle().stroke(.white, lineWidth: 1.5) }
+        }
+        .shadow(color: .black.opacity(0.24), radius: 5, y: 3)
+    }
+}
+
+private struct TravelStorySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let story: TravelStory
+    let onOpenPost: (PostSummary) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(story.title)
+                            .font(.title2.bold())
+                        Text(story.subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            storyMetric("\(story.dayCount)", "天")
+                            storyMetric("\(story.distanceKm)", "公里")
+                            storyMetric("\(story.publicCount)", "公开")
+                            storyMetric("\(story.privateCount)", "私密")
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.top, 12)
+
+                    ForEach(Array(story.posts.enumerated()), id: \.element.id) { index, post in
+                        Button { onOpenPost(post) } label: {
+                            HStack(spacing: 12) {
+                                StoryStepMarker(index: index + 1, post: post)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(post.place?.name ?? "回忆地点")
+                                        .font(.headline)
+                                        .lineLimit(1)
+                                    Text(post.description ?? post.title ?? post.memoryTimeText)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                    HStack {
+                                        Label(post.memoryTimeText, systemImage: post.mediaAssets.first?.mediaType == "video" ? "play.circle.fill" : "photo.fill")
+                                        Label(post.statusLabel, systemImage: post.statusIcon)
+                                    }
+                                    .font(.caption2)
+                                    .foregroundStyle(.teal)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(12)
+                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .padding(.horizontal, 14)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.bottom, 20)
+            }
+            .navigationTitle("旅行故事")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func storyMetric(_ value: String, _ label: String) -> some View {
+        VStack(spacing: 2) {
+            Text(value).font(.headline)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
 private struct MemoryGroupSheet: View {
     @Environment(\.dismiss) private var dismiss
     let group: MemoryMapGroup
+    let onOpenPost: (PostSummary) -> Void
 
     var body: some View {
         NavigationStack {
@@ -1062,15 +1545,23 @@ private struct MemoryGroupSheet: View {
                             .font(.headline)
 
                         ForEach(group.posts) { post in
-                            VStack(alignment: .leading, spacing: 5) {
-                                Text(post.description ?? post.title ?? "一段留在这里的回忆")
-                                Label(post.statusLabel, systemImage: post.statusIcon)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                            Button { onOpenPost(post) } label: {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        Text(post.description ?? post.title ?? "一段留在这里的回忆")
+                                        Label(post.statusLabel, systemImage: post.statusIcon)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .buttonStyle(.plain)
                         }
                     }
                     .padding(.horizontal, 20)
@@ -1090,6 +1581,19 @@ private struct MemoryGroupSheet: View {
 }
 
 private extension PostSummary {
+    var coordinate: CLLocationCoordinate2D? {
+        guard let latitude = latitude?.value, let longitude = longitude?.value else { return nil }
+        return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    var memoryDate: Date? {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = parser.date(from: shotAt ?? publishedAt ?? createdAt) { return date }
+        parser.formatOptions = [.withInternetDateTime]
+        return parser.date(from: shotAt ?? publishedAt ?? createdAt)
+    }
+
     var statusLabel: String {
         if visibility == "private" { return "仅自己" }
         switch status {
@@ -1118,5 +1622,12 @@ private extension Int {
                 .replacingOccurrences(of: ".0", with: "")
         }
         return "\(self)"
+    }
+}
+
+private extension Sequence where Element: Hashable {
+    func uniqued() -> [Element] {
+        var seen = Set<Element>()
+        return filter { seen.insert($0).inserted }
     }
 }

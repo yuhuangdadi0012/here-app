@@ -20,6 +20,8 @@ struct PublishView: View {
     @State private var placeQuery = ""
     @State private var places: [Place] = []
     @State private var selectedPlace: Place?
+    @State private var droppedCoordinate: CLLocationCoordinate2D?
+    @State private var isPanelExpanded = false
     @State private var isSearching = false
     @State private var isPublishing = false
     @State private var notice: Notice?
@@ -31,22 +33,51 @@ struct PublishView: View {
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
-                Map(position: $cameraPosition) {
-                    UserAnnotation()
-                    if let selectedPlace,
-                       let latitude = selectedPlace.latitude?.value,
-                       let longitude = selectedPlace.longitude?.value {
-                        Marker(selectedPlace.name, coordinate: .init(latitude: latitude, longitude: longitude))
-                            .tint(.orange)
+                MapReader { proxy in
+                    Map(position: $cameraPosition) {
+                        UserAnnotation()
+                        if let selectedPlace,
+                           let latitude = selectedPlace.latitude?.value,
+                           let longitude = selectedPlace.longitude?.value {
+                            Marker(selectedPlace.name, coordinate: .init(latitude: latitude, longitude: longitude))
+                                .tint(.orange)
+                        } else if let droppedCoordinate {
+                            Annotation("地图选点", coordinate: droppedCoordinate, anchor: .bottom) {
+                                VStack(spacing: 5) {
+                                    Image(systemName: "mappin.circle.fill")
+                                        .font(.largeTitle)
+                                        .foregroundStyle(.orange, .white)
+                                    Text("发布到这里")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(.ultraThinMaterial, in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                    .mapStyle(.standard(elevation: .realistic))
+                    .ignoresSafeArea(edges: .bottom)
+                    .onTapGesture { point in
+                        if let coordinate = proxy.convert(point, from: .local) {
+                            droppedCoordinate = coordinate
+                            selectedPlace = nil
+                            places = []
+                            placeQuery = ""
+                            fitPublishMap(to: coordinate)
+                            withAnimation(.snappy) { isPanelExpanded = false }
+                        }
                     }
                 }
-                .mapStyle(.standard(elevation: .realistic))
-                .ignoresSafeArea(edges: .bottom)
 
                 VStack(spacing: 12) {
                     placeSearch
                     Spacer()
-                    publishPanel
+                    if isPanelExpanded {
+                        publishPanel
+                    } else {
+                        collapsedPanel
+                    }
                 }
                 .padding(12)
             }
@@ -65,7 +96,11 @@ struct PublishView: View {
             }
             .onChange(of: locationManager.location) { _, location in
                 guard let coordinate = location?.coordinate else { return }
-                cameraPosition = .region(.init(center: coordinate, span: .init(latitudeDelta: 0.06, longitudeDelta: 0.06)))
+                if let selectedCoordinate {
+                    fitPublishMap(to: selectedCoordinate)
+                } else {
+                    cameraPosition = .region(.init(center: coordinate, span: .init(latitudeDelta: 0.06, longitudeDelta: 0.06)))
+                }
                 Task { await loadNearbyPlaces(coordinate) }
             }
             .alert(item: $notice) { notice in
@@ -83,6 +118,8 @@ struct PublishView: View {
                 if isSearching { ProgressView() }
                 if selectedPlace != nil {
                     Button { selectedPlace = nil; placeQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
+                } else if droppedCoordinate != nil {
+                    Button { droppedCoordinate = nil } label: { Image(systemName: "xmark.circle.fill") }
                 }
             }
             .padding(.horizontal, 14)
@@ -120,9 +157,52 @@ struct PublishView: View {
                     Text("精确地点").font(.caption2.bold()).foregroundStyle(.orange)
                 }
                 .padding(11)
+            } else if let droppedCoordinate {
+                Divider()
+                HStack {
+                    Image(systemName: "mappin.circle.fill").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("地图选点").font(.subheadline.bold())
+                        Text(String(format: "%.5f, %.5f", droppedCoordinate.latitude, droppedCoordinate.longitude))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("临时地点").font(.caption2.bold()).foregroundStyle(.orange)
+                }
+                .padding(11)
             }
         }
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var collapsedPanel: some View {
+        Button {
+            withAnimation(.snappy) { isPanelExpanded = true }
+        } label: {
+            HStack(spacing: 12) {
+                Capsule()
+                    .fill(.secondary.opacity(0.38))
+                    .frame(width: 34, height: 4)
+                    .rotationEffect(.degrees(90))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(selectedPlace?.name ?? (droppedCoordinate == nil ? "先在地图上选地点" : "已选择地图位置"))
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(mediaData == nil ? "点地图或搜索地点，然后展开补照片和文字" : "已选媒体，展开完成发布")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Image(systemName: "chevron.up")
+                    .font(.headline)
+                    .foregroundStyle(.teal)
+            }
+            .padding(15)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 24)
     }
 
     @MainActor
@@ -131,6 +211,21 @@ struct PublishView: View {
         let previewKind = mediaKind
         return ScrollView {
             VStack(alignment: .leading, spacing: 13) {
+                HStack {
+                    Capsule()
+                        .fill(.secondary.opacity(0.42))
+                        .frame(width: 42, height: 5)
+                    Spacer()
+                    Button {
+                        withAnimation(.snappy) { isPanelExpanded = false }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.headline)
+                            .frame(width: 34, height: 30)
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 HStack(spacing: 12) {
                     PhotosPicker(selection: $selectedMedia, matching: .any(of: [.images, .videos])) {
                         Group {
@@ -159,7 +254,7 @@ struct PublishView: View {
                 }
 
                 HStack {
-                    Label(selectedPlace?.name ?? "请先选择地图地点", systemImage: "mappin.and.ellipse")
+                    Label(selectedPlace?.name ?? (droppedCoordinate == nil ? "请先选择地图地点" : "地图选点"), systemImage: "mappin.and.ellipse")
                         .font(.subheadline.bold()).lineLimit(1)
                     Spacer()
                     Picker("可见范围", selection: $visibility) {
@@ -195,21 +290,61 @@ struct PublishView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.teal)
-                .disabled(mediaData == nil || selectedPlace == nil || caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPublishing || (visibility == "answer_required" && (accessQuestion.isEmpty || accessAnswer.isEmpty)) || (visibility == "selected_friends" && selectedViewerIds.isEmpty))
+                .disabled(mediaData == nil || (selectedPlace == nil && droppedCoordinate == nil) || caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPublishing || (visibility == "answer_required" && (accessQuestion.isEmpty || accessAnswer.isEmpty)) || (visibility == "selected_friends" && selectedViewerIds.isEmpty))
             }
             .padding(15)
         }
-        .frame(maxHeight: 430)
+        .frame(maxHeight: 330)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .gesture(
+            DragGesture(minimumDistance: 16).onEnded { value in
+                if value.translation.height > 42 {
+                    withAnimation(.snappy) { isPanelExpanded = false }
+                }
+            }
+        )
+        .padding(.bottom, 24)
     }
 
     private func choose(_ place: Place) {
         selectedPlace = place
+        droppedCoordinate = nil
         placeQuery = place.name
         places = []
         guard let lat = place.latitude?.value, let lon = place.longitude?.value else { return }
+        fitPublishMap(to: .init(latitude: lat, longitude: lon))
+    }
+
+    private var selectedCoordinate: CLLocationCoordinate2D? {
+        if let selectedPlace,
+           let latitude = selectedPlace.latitude?.value,
+           let longitude = selectedPlace.longitude?.value {
+            return .init(latitude: latitude, longitude: longitude)
+        }
+        return droppedCoordinate
+    }
+
+    private func fitPublishMap(to coordinate: CLLocationCoordinate2D) {
+        guard let current = locationManager.location?.coordinate else {
+            withAnimation(.easeInOut(duration: 0.5)) {
+                cameraPosition = .region(.init(center: coordinate, span: .init(latitudeDelta: 0.05, longitudeDelta: 0.05)))
+            }
+            return
+        }
+        let latRange = abs(current.latitude - coordinate.latitude)
+        let lonRange = abs(current.longitude - coordinate.longitude)
+        let span = MKCoordinateSpan(
+            latitudeDelta: max(0.05, latRange * 1.8),
+            longitudeDelta: max(0.05, lonRange * 1.8)
+        )
         withAnimation(.easeInOut(duration: 0.5)) {
-            cameraPosition = .region(.init(center: .init(latitude: lat, longitude: lon), span: .init(latitudeDelta: 0.025, longitudeDelta: 0.025)))
+            cameraPosition = .region(.init(
+                center: .init(
+                    latitude: (current.latitude + coordinate.latitude) / 2,
+                    longitude: (current.longitude + coordinate.longitude) / 2
+                ),
+                span: span
+            ))
         }
     }
 
@@ -246,10 +381,11 @@ struct PublishView: View {
     }
 
     private func publish() async {
-        guard let token = session.accessToken, let mediaData, let selectedPlace else { return }
+        guard let token = session.accessToken, let mediaData else { return }
         isPublishing = true
         defer { isPublishing = false }
         do {
+            let place = try await resolvedPlace(token: token)
             let post = try await APIClient.shared.createPost(
                 token: token,
                 mediaData: mediaData,
@@ -258,7 +394,7 @@ struct PublishView: View {
                 mediaType: mediaKind.rawValue,
                 description: caption,
                 visibility: visibility,
-                placeId: selectedPlace.id,
+                placeId: place.id,
                 shotAt: shotAt,
                 accessQuestion: visibility == "answer_required" ? accessQuestion : nil,
                 accessAnswer: visibility == "answer_required" ? accessAnswer : nil,
@@ -284,6 +420,8 @@ struct PublishView: View {
         placeQuery = ""
         places = []
         selectedPlace = nil
+        droppedCoordinate = nil
+        isPanelExpanded = false
         visibility = "private"
         accessQuestion = ""
         accessAnswer = ""
@@ -300,6 +438,17 @@ struct PublishView: View {
     private enum MediaKind: String {
         case photo
         case video
+    }
+
+    private func resolvedPlace(token: String) async throws -> Place {
+        if let selectedPlace { return selectedPlace }
+        guard let droppedCoordinate else { throw APIError.server("请先在地图上选择一个地点。") }
+        return try await APIClient.shared.createCustomPlace(
+            token: token,
+            name: "地图选点",
+            latitude: droppedCoordinate.latitude,
+            longitude: droppedCoordinate.longitude
+        )
     }
 }
 

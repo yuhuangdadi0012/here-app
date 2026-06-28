@@ -9,7 +9,7 @@ struct FeedView: View {
     @State private var nearbyPosts: [PostSummary] = []
     @State private var followingPosts: [PostSummary] = []
     @State private var followingUsers: [SocialUser] = []
-    @State private var selectedChannel = FeedChannel.recommended
+    @State private var selectedChannel = FeedChannel.initialSelection
     @State private var nearbyMode = NearbyMode.map
     @State private var followingMode = FollowingMode.feed
     @State private var nearbyRadiusKm = 10.0
@@ -107,6 +107,12 @@ struct FeedView: View {
                         profileUser = PostUser(id: user.id, nickname: user.nickname, avatarUrl: user.avatarUrl)
                     }
                 }
+            case .travel:
+                TravelDiscoveryView(posts: recommendedPosts) { post in
+                    detailPost = post
+                } onUser: { user in
+                    profileUser = user
+                }
             }
         }
     }
@@ -147,7 +153,7 @@ struct FeedView: View {
 
     private var accessoryIcon: String? {
         switch selectedChannel {
-        case .recommended: nil
+        case .recommended, .travel: nil
         case .nearby: nearbyMode == .map ? "rectangle.stack.fill" : "map.fill"
         case .following: followingMode == .feed ? "person.2.fill" : "play.rectangle.fill"
         }
@@ -155,7 +161,7 @@ struct FeedView: View {
 
     private var accessoryLabel: String {
         switch selectedChannel {
-        case .recommended: ""
+        case .recommended, .travel: ""
         case .nearby: nearbyMode == .map ? "切换内容流" : "切换附近地图"
         case .following: followingMode == .feed ? "切换关注列表" : "切换关注内容流"
         }
@@ -206,7 +212,9 @@ struct FeedView: View {
             }
 #endif
         } catch {
-            errorMessage = error.localizedDescription
+            if !session.logoutIfUnauthorized(error) {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -234,12 +242,21 @@ private enum FeedChannel: String, CaseIterable, Identifiable {
     case recommended
     case nearby
     case following
+    case travel
     var id: Self { self }
+    static var initialSelection: Self {
+#if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-hereStartTravel") ? .travel : .recommended
+#else
+        .recommended
+#endif
+    }
     var title: String {
         switch self {
         case .recommended: "推荐"
         case .nearby: "附近"
         case .following: "关注"
+        case .travel: "旅行"
         }
     }
 }
@@ -316,7 +333,7 @@ private struct FeedChannelHeader: View {
                 }
             }
 
-            HStack(spacing: 24) {
+            HStack(spacing: 20) {
                 ForEach(FeedChannel.allCases) { channel in
                     Button {
                         withAnimation(.snappy(duration: 0.24)) { selection = channel }
@@ -519,9 +536,9 @@ private struct NearbyPostMap: View {
                                 if let image = phase.image { image.resizable().scaledToFill() }
                                 else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
                             }
-                            .frame(width: 54, height: 62)
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay { RoundedRectangle(cornerRadius: 11).stroke(.white, lineWidth: 3) }
+                            .frame(width: 52, height: 52)
+                            .clipShape(Circle())
+                            .overlay { Circle().stroke(.white, lineWidth: 3) }
                             .shadow(radius: 4, y: 2)
                         }
                     }
@@ -541,10 +558,402 @@ private struct NearbyPostMap: View {
             return MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737), span: .init(latitudeDelta: 8, longitudeDelta: 8))
         }
         let lats = coordinates.map(\.latitude), lons = coordinates.map(\.longitude)
-        return MKCoordinateRegion(
-            center: .init(latitude: ((lats.min() ?? 0) + (lats.max() ?? 0)) / 2, longitude: ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2),
-            span: .init(latitudeDelta: max(0.2, ((lats.max() ?? 0) - (lats.min() ?? 0)) * 1.4), longitudeDelta: max(0.2, ((lons.max() ?? 0) - (lons.min() ?? 0)) * 1.4))
+        let fittedSpan = MKCoordinateSpan(
+            latitudeDelta: max(0.2, ((lats.max() ?? 0) - (lats.min() ?? 0)) * 1.62),
+            longitudeDelta: max(0.2, ((lons.max() ?? 0) - (lons.min() ?? 0)) * 1.45)
         )
+        return MKCoordinateRegion(
+            center: .init(
+                latitude: ((lats.min() ?? 0) + (lats.max() ?? 0)) / 2 - fittedSpan.latitudeDelta * 0.16,
+                longitude: ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2
+            ),
+            span: fittedSpan
+        )
+    }
+}
+
+private struct TravelDiscoveryView: View {
+    let posts: [PostSummary]
+    let onPost: (PostSummary) -> Void
+    let onUser: (PostUser) -> Void
+    @StateObject private var locationManager = LocationManager()
+    @State private var selectedStory: FeedTravelStory?
+    @State private var cameraPosition: MapCameraPosition = .region(FeedTravelStory.defaultRegion)
+    @State private var showsGlobe = true
+    @State private var usesSatelliteMap = true
+    @State private var shouldFocusOnCurrentLocation = false
+
+    private var stories: [FeedTravelStory] {
+        FeedTravelStory.makeStories(from: posts)
+    }
+
+    private var activeStory: FeedTravelStory? {
+        selectedStory ?? stories.first
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            ZStack(alignment: .topTrailing) {
+                if showsGlobe {
+                    TravelGlobeMap(
+                        stories: stories,
+                        cameraPosition: $cameraPosition,
+                        onPost: onPost
+                    )
+                } else if let activeStory {
+                    TravelStoryMap(
+                        story: activeStory,
+                        cameraPosition: $cameraPosition,
+                        usesSatelliteMap: usesSatelliteMap,
+                        onPost: onPost
+                    )
+                } else {
+                    ContentUnavailableView("还没有旅行故事", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+                        .foregroundStyle(.white)
+                }
+
+                if activeStory != nil {
+                    travelMapControls
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label(showsGlobe ? "旅行地球" : (activeStory?.title ?? "旅行"), systemImage: showsGlobe ? "globe.asia.australia.fill" : "point.topleft.down.curvedto.point.bottomright.up")
+                        .font(.headline)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(showsGlobe ? "\(stories.count) 条路线 · \(stories.reduce(0) { $0 + $1.posts.count }) 个节点" : (activeStory.map { "\($0.posts.count) 段 · \($0.distanceKm) km" } ?? "路线里的照片/视频可点开"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(stories) { story in
+                            Button {
+                                selectedStory = story
+                                showsGlobe = false
+                                focus(on: story)
+                            } label: {
+                                FeedTravelStoryCard(story: story, isSelected: story.id == activeStory?.id)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("看作者主页", systemImage: "person.crop.circle") {
+                                    onUser(story.user)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.bottom, 2)
+                }
+            }
+            .padding(14)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+        }
+        .background(.black)
+        .onAppear {
+            if showsGlobe {
+                focusGlobe(animated: false)
+            } else if let activeStory {
+                focus(on: activeStory, animated: false)
+            }
+        }
+        .onChange(of: posts.map(\.id)) { _, _ in
+            if showsGlobe {
+                focusGlobe(animated: false)
+            } else if let activeStory {
+                focus(on: activeStory, animated: false)
+            }
+        }
+        .onChange(of: locationManager.location) { _, location in
+            guard shouldFocusOnCurrentLocation, let coordinate = location?.coordinate else { return }
+            shouldFocusOnCurrentLocation = false
+            showsGlobe = false
+            withAnimation(.easeInOut(duration: 0.5)) {
+                cameraPosition = .region(.init(center: coordinate, span: .init(latitudeDelta: 0.16, longitudeDelta: 0.16)))
+            }
+        }
+    }
+
+    private var travelMapControls: some View {
+        VStack(spacing: 0) {
+            Button {
+                if showsGlobe {
+                    showsGlobe = false
+                    if let activeStory { focus(on: activeStory) }
+                } else {
+                    usesSatelliteMap.toggle()
+                }
+            } label: {
+                Image(systemName: showsGlobe ? "map.fill" : (usesSatelliteMap ? "map.fill" : "square.3.layers.3d"))
+            }
+            .accessibilityLabel(showsGlobe ? "切换路线地图" : (usesSatelliteMap ? "切换标准地图" : "切换卫星地图"))
+
+            Divider().padding(.horizontal, 9)
+
+            Button {
+                showsGlobe = false
+                shouldFocusOnCurrentLocation = true
+                locationManager.requestLocation()
+                if let coordinate = locationManager.location?.coordinate {
+                    shouldFocusOnCurrentLocation = false
+                    withAnimation(.easeInOut(duration: 0.5)) {
+                        cameraPosition = .region(.init(center: coordinate, span: .init(latitudeDelta: 0.16, longitudeDelta: 0.16)))
+                    }
+                }
+            } label: {
+                Image(systemName: "location.fill")
+            }
+            .accessibilityLabel("定位到当前位置")
+
+            Divider().padding(.horizontal, 9)
+
+            Button {
+                showsGlobe = true
+                focusGlobe()
+            } label: {
+                Image(systemName: "globe.asia.australia.fill")
+            }
+            .accessibilityLabel("查看旅行地球")
+        }
+        .font(.title3)
+        .foregroundStyle(.primary)
+        .frame(width: 48)
+        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.top, 96)
+        .padding(.trailing, 12)
+    }
+
+    private func focus(on story: FeedTravelStory, animated: Bool = true) {
+        let update = {
+            cameraPosition = .region(story.region)
+        }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.55), update)
+        } else {
+            update()
+        }
+    }
+
+    private func focusGlobe(animated: Bool = true) {
+        let coordinates = stories.flatMap(\.coordinates)
+        guard !coordinates.isEmpty else { return }
+        let latitudes = coordinates.map(\.latitude)
+        let longitudes = coordinates.map(\.longitude)
+        let center = CLLocationCoordinate2D(
+            latitude: ((latitudes.min() ?? 0) + (latitudes.max() ?? 0)) / 2,
+            longitude: longitudes.reduce(0, +) / Double(longitudes.count)
+        )
+        let update = {
+            cameraPosition = .camera(MapCamera(centerCoordinate: center, distance: 62_000_000, heading: 0, pitch: 0))
+        }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.55), update)
+        } else {
+            update()
+        }
+    }
+}
+
+private struct TravelGlobeMap: View {
+    let stories: [FeedTravelStory]
+    @Binding var cameraPosition: MapCameraPosition
+    let onPost: (PostSummary) -> Void
+
+    private var nodes: [TravelGlobeNode] {
+        stories.flatMap { story in
+            story.posts.enumerated().compactMap { index, post in
+                guard post.feedCoordinate != nil else { return nil }
+                return TravelGlobeNode(index: index + 1, post: post)
+            }
+        }
+    }
+
+    var body: some View {
+        Map(position: $cameraPosition, interactionModes: .all) {
+            ForEach(nodes) { node in
+                Annotation(node.post.place?.name ?? "旅行节点", coordinate: node.coordinate, anchor: .center) {
+                    Button { onPost(node.post) } label: {
+                        FeedTravelMarker(index: node.index, post: node.post)
+                            .scaleEffect(0.74)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .mapStyle(.hybrid(elevation: .realistic))
+        .saturation(1.14)
+        .contrast(1.04)
+        .ignoresSafeArea(edges: .bottom)
+    }
+}
+
+private struct TravelGlobeNode: Identifiable {
+    let index: Int
+    let post: PostSummary
+    var id: UUID { post.id }
+    var coordinate: CLLocationCoordinate2D { post.feedCoordinate ?? .init(latitude: 0, longitude: 0) }
+}
+
+private struct TravelStoryMap: View {
+    let story: FeedTravelStory
+    @Binding var cameraPosition: MapCameraPosition
+    let usesSatelliteMap: Bool
+    let onPost: (PostSummary) -> Void
+
+    var body: some View {
+        Map(position: $cameraPosition) {
+            MapPolyline(coordinates: story.coordinates)
+                .stroke(.white.opacity(0.74), style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+            ForEach(Array(story.posts.enumerated()), id: \.element.id) { index, post in
+                if let coordinate = post.feedCoordinate {
+                    Annotation(post.place?.name ?? "旅行节点", coordinate: coordinate, anchor: .center) {
+                        Button { onPost(post) } label: {
+                            FeedTravelMarker(index: index + 1, post: post)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .mapStyle(usesSatelliteMap ? .imagery(elevation: .flat) : .standard(elevation: .realistic))
+        .ignoresSafeArea(edges: .bottom)
+    }
+}
+
+private struct FeedTravelMarker: View {
+    let index: Int
+    let post: PostSummary
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() }
+                else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
+            }
+            .frame(width: 50, height: 50)
+            .clipShape(Circle())
+            .overlay { Circle().stroke(.white, lineWidth: 3) }
+            .shadow(color: .black.opacity(0.32), radius: 5, y: 3)
+
+            Text("\(index)")
+                .font(.caption2.bold())
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(.black.opacity(0.62), in: Circle())
+                .overlay { Circle().stroke(.white.opacity(0.85), lineWidth: 1) }
+                .offset(x: 5, y: 4)
+        }
+    }
+}
+
+private struct FeedTravelStoryCard: View {
+    let story: FeedTravelStory
+    var isSelected = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            AsyncImage(url: story.coverURL) { phase in
+                if let image = phase.image { image.resizable().scaledToFill() }
+                else { LinearGradient(colors: [.teal, .orange], startPoint: .topLeading, endPoint: .bottomTrailing) }
+            }
+            .frame(width: 58, height: 58)
+            .clipShape(Circle())
+            .overlay { Circle().stroke(.white.opacity(0.86), lineWidth: 2) }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(story.title)
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+                Text("@\(story.user.nickname)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text("\(story.posts.count) 段 · \(story.distanceKm) km")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.teal)
+            }
+            .frame(width: 138, alignment: .leading)
+        }
+        .padding(8)
+        .background(Color.white.opacity(0.76), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(isSelected ? Color.teal.opacity(0.95) : Color.clear, lineWidth: 2)
+        }
+    }
+}
+
+private struct FeedTravelStory: Identifiable {
+    static let defaultRegion = MKCoordinateRegion(
+        center: CLLocationCoordinate2D(latitude: 35.8, longitude: 104.2),
+        span: .init(latitudeDelta: 34, longitudeDelta: 48)
+    )
+
+    let id: String
+    let user: PostUser
+    let title: String
+    let posts: [PostSummary]
+
+    var coordinates: [CLLocationCoordinate2D] { posts.compactMap(\.feedCoordinate) }
+    var coverURL: URL? { posts.first?.mediaAssets.first?.displayURL }
+
+    var region: MKCoordinateRegion {
+        let coordinates = coordinates
+        guard !coordinates.isEmpty else {
+            return Self.defaultRegion
+        }
+        let latitudes = coordinates.map(\.latitude), longitudes = coordinates.map(\.longitude)
+        let fittedSpan = MKCoordinateSpan(
+            latitudeDelta: min(150, max(1.2, ((latitudes.max() ?? 0) - (latitudes.min() ?? 0)) * 1.65)),
+            longitudeDelta: min(330, max(1.2, ((longitudes.max() ?? 0) - (longitudes.min() ?? 0)) * 1.45))
+        )
+        return MKCoordinateRegion(
+            center: .init(
+                latitude: ((latitudes.min() ?? 0) + (latitudes.max() ?? 0)) / 2 + fittedSpan.latitudeDelta * 0.14,
+                longitude: ((longitudes.min() ?? 0) + (longitudes.max() ?? 0)) / 2
+            ),
+            span: fittedSpan
+        )
+    }
+
+    var distanceKm: Int {
+        let coordinates = coordinates
+        guard coordinates.count > 1 else { return 0 }
+        return Int(zip(coordinates, coordinates.dropFirst()).reduce(0.0) { total, pair in
+            total + Self.distanceKm(from: pair.0, to: pair.1)
+        }.rounded())
+    }
+
+    static func makeStories(from posts: [PostSummary]) -> [FeedTravelStory] {
+        let mappable = posts
+            .filter { $0.feedCoordinate != nil }
+            .sorted { ($0.shotAt ?? $0.publishedAt ?? $0.createdAt) < ($1.shotAt ?? $1.publishedAt ?? $1.createdAt) }
+        let grouped = Dictionary(grouping: mappable, by: { $0.user.id })
+        return grouped.values.compactMap { group in
+            guard group.count >= 2, let first = group.first else { return nil }
+            let names = group.compactMap { $0.place?.province ?? $0.place?.city }.uniqued().prefix(2).joined(separator: " - ")
+            return FeedTravelStory(
+                id: first.user.id.uuidString,
+                user: first.user,
+                title: names.isEmpty ? "\(first.user.nickname) 的旅行" : names,
+                posts: group
+            )
+        }
+        .sorted { $0.posts.count > $1.posts.count }
+    }
+
+    private static func distanceKm(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D) -> Double {
+        let radians = { (degrees: Double) in degrees * .pi / 180 }
+        let latitudeDelta = radians(to.latitude - from.latitude)
+        let longitudeDelta = radians(to.longitude - from.longitude)
+        let startLatitude = radians(from.latitude)
+        let endLatitude = radians(to.latitude)
+        let a = sin(latitudeDelta / 2) * sin(latitudeDelta / 2)
+            + cos(startLatitude) * cos(endLatitude) * sin(longitudeDelta / 2) * sin(longitudeDelta / 2)
+        return 6371 * 2 * atan2(sqrt(a), sqrt(1 - a))
     }
 }
 
@@ -841,13 +1250,16 @@ struct PublicProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
     let userId: UUID
     @State private var profile: PublicProfile?
+    @State private var selectedPost: PostSummary?
     @State private var notice: String?
 
     var body: some View {
         NavigationStack {
             ZStack(alignment: .top) {
                 if let profile {
-                    PublicMemoryMap(posts: profile.posts)
+                    PublicMemoryMap(posts: profile.posts) { post in
+                        selectedPost = post
+                    }
                         .ignoresSafeArea(edges: .bottom)
                     HStack(spacing: 14) {
                         AsyncImage(url: APIClient.mediaURL(for: profile.user.avatarUrl)) { phase in
@@ -891,6 +1303,10 @@ struct PublicProfileSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
             .task { await load() }
+            .fullScreenCover(item: $selectedPost) { post in
+                PostDetailView(post: post)
+                    .environmentObject(session)
+            }
             .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
                 Button("知道了") { notice = nil }
             } message: { Text(notice ?? "") }
@@ -925,25 +1341,45 @@ struct PublicProfileSheet: View {
 
 private struct PublicMemoryMap: View {
     let posts: [PostSummary]
+    let onOpenPost: (PostSummary) -> Void
 
     var body: some View {
         Map(initialPosition: .region(region)) {
+            MapPolyline(coordinates: routeCoordinates)
+                .stroke(.teal.opacity(0.72), style: StrokeStyle(lineWidth: 2.2, lineCap: .round, lineJoin: .round))
             ForEach(posts) { post in
                 if let latitude = post.latitude?.value, let longitude = post.longitude?.value {
                     Annotation(post.place?.name ?? "公开回忆", coordinate: .init(latitude: latitude, longitude: longitude)) {
-                        AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
-                            if let image = phase.image { image.resizable().scaledToFill() }
-                            else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
+                        Button { onOpenPost(post) } label: {
+                            AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                                if let image = phase.image { image.resizable().scaledToFill() }
+                                else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
+                            }
+                            .frame(width: 52, height: 52)
+                            .clipShape(Circle())
+                            .overlay { Circle().stroke(.white, lineWidth: 3) }
+                            .overlay(alignment: .bottomLeading) {
+                                if post.mediaAssets.first?.mediaType == "video" {
+                                    Image(systemName: "play.fill").font(.caption2.bold()).foregroundStyle(.white).padding(5)
+                                }
+                            }
+                            .shadow(radius: 4, y: 2)
                         }
-                        .frame(width: 52, height: 60)
-                        .clipShape(RoundedRectangle(cornerRadius: 11))
-                        .overlay { RoundedRectangle(cornerRadius: 11).stroke(.white, lineWidth: 3) }
-                        .shadow(radius: 4, y: 2)
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
         .mapStyle(.standard(elevation: .realistic))
+    }
+
+    private var routeCoordinates: [CLLocationCoordinate2D] {
+        posts
+            .sorted { ($0.shotAt ?? $0.publishedAt ?? $0.createdAt) < ($1.shotAt ?? $1.publishedAt ?? $1.createdAt) }
+            .compactMap { post in
+                guard let latitude = post.latitude?.value, let longitude = post.longitude?.value else { return nil }
+                return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+            }
     }
 
     private var region: MKCoordinateRegion {
@@ -1007,6 +1443,11 @@ extension PostMedia {
 }
 
 extension PostSummary {
+    var feedCoordinate: CLLocationCoordinate2D? {
+        guard let latitude = latitude?.value, let longitude = longitude?.value else { return nil }
+        return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
     var memoryTimeText: String {
         let raw = shotAt ?? publishedAt ?? createdAt
         return raw.memoryDateText
@@ -1044,5 +1485,12 @@ private extension String {
 private extension Int {
     var compactSocialCount: String {
         self >= 10_000 ? String(format: "%.1f万", Double(self) / 10_000).replacingOccurrences(of: ".0", with: "") : "\(self)"
+    }
+}
+
+private extension Sequence where Element: Hashable {
+    func uniqued() -> [Element] {
+        var seen = Set<Element>()
+        return filter { seen.insert($0).inserted }
     }
 }

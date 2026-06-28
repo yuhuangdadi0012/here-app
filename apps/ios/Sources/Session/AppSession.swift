@@ -74,6 +74,15 @@ final class AppSession: ObservableObject {
         user = nil
     }
 
+    @discardableResult
+    func logoutIfUnauthorized(_ error: Error) -> Bool {
+        if case APIError.unauthorized = error {
+            logout()
+            return true
+        }
+        return false
+    }
+
     func applyProfile(_ profile: UserProfile) {
         user = profile
         if let data = try? JSONEncoder().encode(profile) {

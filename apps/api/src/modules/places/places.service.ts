@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { Place, PlaceType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreatePlaceDto } from './dto/create-place.dto';
@@ -182,7 +182,7 @@ export class PlacesService {
       }
     });
 
-    if (duplicate) throw new ConflictException('A nearby place with this name already exists');
+    if (duplicate) return this.toPublicPlace(duplicate);
 
     const place = await this.prisma.place.create({
       data: {

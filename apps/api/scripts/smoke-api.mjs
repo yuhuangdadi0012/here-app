@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+
+const base = process.env.HERE_API_URL ?? 'http://127.0.0.1:3001/api';
+const email = process.env.HERE_SMOKE_EMAIL ?? 'ios-test@here.local';
+const password = process.env.HERE_SMOKE_PASSWORD ?? 'HereTest123!';
+const friendId = process.env.HERE_SMOKE_FRIEND_ID ?? '30000000-0000-4000-8000-000000000002';
+
+const png1x1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/az3A3kAAAAASUVORK5CYII=',
+  'base64'
+);
+
+async function request(path, options = {}) {
+  const response = await fetch(`${base}${path}`, options);
+  const text = await response.text();
+  const body = text ? JSON.parse(text) : null;
+  assert.ok(response.ok, `${options.method ?? 'GET'} ${path} -> ${response.status}: ${text}`);
+  return body;
+}
+
+async function main() {
+  const health = await request('/health');
+  assert.equal(health.status, 'ok');
+
+  const auth = await request('/auth/login', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password })
+  });
+  const token = auth.accessToken;
+  const headers = { authorization: `Bearer ${token}` };
+  assert.ok(token);
+
+  const feed = await request('/posts/feed', { headers });
+  assert.ok(feed.items.length > 0, 'public feed should have seeded posts');
+  const post = feed.items.find((item) => item.user.id !== auth.user.id) ?? feed.items[0];
+
+  const places = await request('/places/search?query=%E5%B9%BF%E5%B7%9E%E5%B8%82%E7%AC%AC%E5%8D%81%E4%B8%89%E4%B8%AD%E5%AD%A6');
+  assert.ok(places.items.length > 0, 'school search should return results');
+  const school = places.items[0];
+
+  const placePosts = await request(`/posts/place/${school.id}?query=1016&sort=hot`, { headers });
+  assert.ok(placePosts.items.length > 0, 'place keyword search should return seeded memories');
+
+  const nearby = await request('/posts/nearby?latitude=23.1258&longitude=113.2729&radiusKm=10&timeRange=all', { headers });
+  assert.ok(nearby.items.every((item) => item.distanceMeters <= 10_000), 'nearby must respect radius');
+
+  const customBody = {
+    name: `Here smoke ${new Date().toISOString().slice(0, 10)}`,
+    type: 'custom',
+    latitude: 23.1266,
+    longitude: 113.2738,
+    address: 'smoke test point'
+  };
+  const customA = await request('/places/custom', json('POST', token, customBody));
+  const customB = await request('/places/custom', json('POST', token, customBody));
+  assert.equal(customA.id, customB.id, 'duplicate custom place should be reused');
+
+  const form = new FormData();
+  form.append('type', 'photo');
+  form.append('placeId', customA.id);
+  form.append('description', 'Here smoke private memory');
+  form.append('visibility', 'private');
+  form.append('shotAt', new Date().toISOString());
+  form.append('media', new Blob([png1x1], { type: 'image/png' }), 'smoke.png');
+  const created = await request('/posts', { method: 'POST', headers, body: form });
+  assert.equal(created.visibility, 'private');
+
+  const likeA = await request(`/posts/${post.id}/like`, { method: 'POST', headers });
+  const likeB = await request(`/posts/${post.id}/like`, { method: 'POST', headers });
+  assert.notEqual(likeA.liked, likeB.liked, 'like should toggle');
+
+  const comment = await request(`/posts/${post.id}/comments`, json('POST', token, { text: 'Here smoke comment' }));
+  const commentLike = await request(`/posts/comments/${comment.id}/like`, { method: 'POST', headers });
+  assert.equal(commentLike.liked, true);
+
+  const report = await request('/safety/reports', json('POST', token, {
+    targetType: 'comment',
+    targetId: comment.id,
+    reason: 'smoke test report'
+  }));
+  assert.ok(report.id);
+
+  const conversation = await request(`/messages/direct/${friendId}`, { method: 'POST', headers });
+  const message = await request(`/messages/conversations/${conversation.id}`, json('POST', token, { text: 'Here smoke message' }));
+  assert.equal(message.text, 'Here smoke message');
+
+  const voice = new FormData();
+  voice.append('durationMs', '1000');
+  voice.append('audio', new Blob([Buffer.from('here-smoke-audio')], { type: 'audio/mp4' }), 'voice.m4a');
+  const voiceMessage = await request(`/messages/conversations/${conversation.id}/voice`, { method: 'POST', headers, body: voice });
+  assert.equal(voiceMessage.messageType, 'voice');
+
+  const notifications = await request('/notifications', { headers });
+  assert.ok(Array.isArray(notifications.items));
+
+  console.log('Here API smoke passed');
+}
+
+function json(method, token, body) {
+  return {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json'
+    },
+    body: JSON.stringify(body)
+  };
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

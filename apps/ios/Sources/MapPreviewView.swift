@@ -97,9 +97,9 @@ struct MapPreviewView: View {
                                 if let image = phase.image { image.resizable().scaledToFill() }
                                 else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
                             }
-                            .frame(width: 54, height: 64)
-                            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                            .overlay { RoundedRectangle(cornerRadius: 11).stroke(.white, lineWidth: 3) }
+                            .frame(width: 52, height: 52)
+                            .clipShape(Circle())
+                            .overlay { Circle().stroke(.white, lineWidth: 3) }
                             .overlay(alignment: .bottomLeading) {
                                 if post.mediaAssets.first?.mediaType == "video" {
                                     Image(systemName: "play.fill").font(.caption).foregroundStyle(.white).padding(5)
@@ -161,7 +161,7 @@ struct MapPreviewView: View {
                                     AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
                                         if let image = phase.image { image.resizable().scaledToFill() } else { Color.gray.opacity(0.2) }
                                     }
-                                    .frame(width: 52, height: 62).clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .frame(width: 50, height: 50).clipShape(Circle())
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text(post.place?.name ?? "附近").font(.subheadline.bold()).lineLimit(1)
                                         Text(post.memoryTimeText).font(.caption2).foregroundStyle(.secondary)
@@ -213,9 +213,16 @@ struct MapPreviewView: View {
         }
         guard !coordinates.isEmpty else { return }
         let lats = coordinates.map(\.latitude), lons = coordinates.map(\.longitude)
+        let fittedSpan = MKCoordinateSpan(
+            latitudeDelta: max(0.3, ((lats.max() ?? 0) - (lats.min() ?? 0)) * 1.62),
+            longitudeDelta: max(0.3, ((lons.max() ?? 0) - (lons.min() ?? 0)) * 1.45)
+        )
         cameraPosition = .region(.init(
-            center: .init(latitude: ((lats.min() ?? 0) + (lats.max() ?? 0)) / 2, longitude: ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2),
-            span: .init(latitudeDelta: max(0.3, ((lats.max() ?? 0) - (lats.min() ?? 0)) * 1.4), longitudeDelta: max(0.3, ((lons.max() ?? 0) - (lons.min() ?? 0)) * 1.4))
+            center: .init(
+                latitude: ((lats.min() ?? 0) + (lats.max() ?? 0)) / 2 - fittedSpan.latitudeDelta * 0.16,
+                longitude: ((lons.min() ?? 0) + (lons.max() ?? 0)) / 2
+            ),
+            span: fittedSpan
         ))
     }
 

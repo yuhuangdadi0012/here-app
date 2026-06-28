@@ -1145,8 +1145,30 @@ struct CommentsSheet: View {
     @MainActor
     private func toggleLike(_ comment: CommentItem) async {
         guard let token = session.accessToken else { return }
-        if (try? await APIClient.shared.toggleCommentLike(token: token, commentId: comment.id)) != nil {
-            await reload()
+        let oldLiked = comment.liked
+        let oldCount = comment.likeCount
+        updateComment(comment.id, liked: !oldLiked, likeCount: max(0, oldCount + (oldLiked ? -1 : 1)))
+        do {
+            let result = try await APIClient.shared.toggleCommentLike(token: token, commentId: comment.id)
+            updateComment(comment.id, liked: result.liked, likeCount: result.likeCount)
+        } catch {
+            updateComment(comment.id, liked: oldLiked, likeCount: oldCount)
+        }
+    }
+
+    private func updateComment(_ id: UUID, liked: Bool, likeCount: Int) {
+        comments = comments.map { comment in
+            guard comment.id == id else { return comment }
+            return CommentItem(
+                id: comment.id,
+                text: comment.text,
+                createdAt: comment.createdAt,
+                parentId: comment.parentId,
+                likeCount: likeCount,
+                liked: liked,
+                user: comment.user,
+                parent: comment.parent
+            )
         }
     }
 
@@ -1274,37 +1296,40 @@ struct PublicProfileSheet: View {
                         selectedPost = post
                     }
                         .ignoresSafeArea(edges: .bottom)
-                    HStack(alignment: .top, spacing: 14) {
-                        AsyncImage(url: APIClient.mediaURL(for: profile.user.avatarUrl)) { phase in
-                            if let image = phase.image { image.resizable().scaledToFill() }
-                            else { Circle().fill(.teal.gradient).overlay { Text(String(profile.user.nickname.prefix(1))).font(.title2).foregroundStyle(.white) } }
-                        }.frame(width: 64, height: 64).clipShape(Circle())
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .top, spacing: 8) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(profile.user.nickname).font(.headline).lineLimit(1)
-                                    Text("ID \(profile.user.hereId ?? "未设置")").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                Spacer(minLength: 8)
-                                if userId != session.user?.id {
-                                    VStack(spacing: 8) {
-                                        Button(profile.isFollowing ? "已关注" : "关注") { Task { await follow() } }
-                                            .buttonStyle(.borderedProminent).tint(.teal)
-                                        Button("私信") { Task { await openChat() } }
-                                            .buttonStyle(.bordered).tint(.teal)
-                                    }
-                                    .controlSize(.small)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .top, spacing: 14) {
+                            AsyncImage(url: APIClient.mediaURL(for: profile.user.avatarUrl)) { phase in
+                                if let image = phase.image { image.resizable().scaledToFill() }
+                                else { Circle().fill(.teal.gradient).overlay { Text(String(profile.user.nickname.prefix(1))).font(.title2).foregroundStyle(.white) } }
+                            }
+                            .frame(width: 64, height: 64)
+                            .clipShape(Circle())
+
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(profile.user.nickname).font(.headline).lineLimit(1)
+                                Text("ID \(profile.user.hereId ?? "未设置")").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                Text(profile.user.bio ?? "公开的此刻与回忆").font(.caption).lineLimit(2)
+                                if let interests = profile.user.interests, !interests.isEmpty {
+                                    Text(interests.prefix(3).joined(separator: " · ")).font(.caption2).foregroundStyle(.teal).lineLimit(1)
                                 }
                             }
-                            Text(profile.user.bio ?? "公开的此刻与回忆").font(.caption).lineLimit(2)
-                            if let interests = profile.user.interests, !interests.isEmpty {
-                                Text(interests.prefix(3).joined(separator: " · ")).font(.caption2).foregroundStyle(.teal).lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
+                        HStack(spacing: 0) {
+                            profileMetric(profile.stats.followers, "粉丝")
+                            profileMetric(profile.posts.count, "地点")
+                            profileMetric(profile.stats.likes, "获赞")
+                        }
+
+                        if userId != session.user?.id {
+                            HStack(spacing: 10) {
+                                Button(profile.isFollowing ? "已关注" : "关注") { Task { await follow() } }
+                                    .buttonStyle(.borderedProminent).tint(.teal)
+                                Button("私信") { Task { await openChat() } }
+                                    .buttonStyle(.bordered).tint(.teal)
                             }
-                            HStack(spacing: 0) {
-                                profileMetric(profile.stats.followers, "粉丝")
-                                profileMetric(profile.posts.count, "地点")
-                                profileMetric(profile.stats.likes, "获赞")
-                            }
+                            .controlSize(.small)
                         }
                     }
                     .padding(14)

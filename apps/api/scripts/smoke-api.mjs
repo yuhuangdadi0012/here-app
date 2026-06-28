@@ -69,6 +69,10 @@ async function main() {
   const likeA = await request(`/posts/${post.id}/like`, { method: 'POST', headers });
   const likeB = await request(`/posts/${post.id}/like`, { method: 'POST', headers });
   assert.notEqual(likeA.liked, likeB.liked, 'like should toggle');
+  const likeOn = likeB.liked ? likeB : await request(`/posts/${post.id}/like`, { method: 'POST', headers });
+  assert.equal(likeOn.liked, true);
+  const likedFeed = await request('/posts/feed', { headers });
+  assert.equal(likedFeed.items.find((item) => item.id === post.id)?.liked, true, 'feed should return viewer liked state');
 
   const comment = await request(`/posts/${post.id}/comments`, json('POST', token, { text: 'Here smoke comment' }));
   const commentLike = await request(`/posts/comments/${comment.id}/like`, { method: 'POST', headers });

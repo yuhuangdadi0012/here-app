@@ -375,6 +375,7 @@ struct ImmersivePostView: View {
     let onLocation: () -> Void
     @State private var liked = false
     @State private var likeCount: Int
+    @State private var isTogglingLike = false
     @State private var didTrackImpression = false
 
     init(post: PostSummary, onAvatar: @escaping () -> Void, onComments: @escaping () -> Void, onShare: @escaping () -> Void, onLocation: @escaping () -> Void) {
@@ -383,6 +384,7 @@ struct ImmersivePostView: View {
         self.onComments = onComments
         self.onShare = onShare
         self.onLocation = onLocation
+        _liked = State(initialValue: post.liked ?? false)
         _likeCount = State(initialValue: post.likeCount)
     }
 
@@ -463,10 +465,20 @@ struct ImmersivePostView: View {
 
     @MainActor
     private func toggleLike() async {
-        guard let token = session.accessToken else { return }
-        if let result = try? await APIClient.shared.toggleLike(token: token, postId: post.id) {
+        guard let token = session.accessToken, !isTogglingLike else { return }
+        let previousLiked = liked
+        let previousCount = likeCount
+        liked.toggle()
+        likeCount = max(0, likeCount + (liked ? 1 : -1))
+        isTogglingLike = true
+        defer { isTogglingLike = false }
+        do {
+            let result = try await APIClient.shared.toggleLike(token: token, postId: post.id)
             liked = result.liked
             likeCount = result.likeCount
+        } catch {
+            liked = previousLiked
+            likeCount = previousCount
         }
     }
 }
@@ -1251,6 +1263,7 @@ struct PublicProfileSheet: View {
     let userId: UUID
     @State private var profile: PublicProfile?
     @State private var selectedPost: PostSummary?
+    @State private var conversation: ConversationSummary?
     @State private var notice: String?
 
     var body: some View {
@@ -1261,29 +1274,38 @@ struct PublicProfileSheet: View {
                         selectedPost = post
                     }
                         .ignoresSafeArea(edges: .bottom)
-                    HStack(spacing: 14) {
+                    HStack(alignment: .top, spacing: 14) {
                         AsyncImage(url: APIClient.mediaURL(for: profile.user.avatarUrl)) { phase in
                             if let image = phase.image { image.resizable().scaledToFill() }
                             else { Circle().fill(.teal.gradient).overlay { Text(String(profile.user.nickname.prefix(1))).font(.title2).foregroundStyle(.white) } }
                         }.frame(width: 64, height: 64).clipShape(Circle())
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(profile.user.nickname).font(.headline)
-                            Text("ID \(profile.user.hereId ?? "未设置")").font(.caption2).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .top, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(profile.user.nickname).font(.headline).lineLimit(1)
+                                    Text("ID \(profile.user.hereId ?? "未设置")").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 8)
+                                if userId != session.user?.id {
+                                    VStack(spacing: 8) {
+                                        Button(profile.isFollowing ? "已关注" : "关注") { Task { await follow() } }
+                                            .buttonStyle(.borderedProminent).tint(.teal)
+                                        Button("私信") { Task { await openChat() } }
+                                            .buttonStyle(.bordered).tint(.teal)
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
                             Text(profile.user.bio ?? "公开的此刻与回忆").font(.caption).lineLimit(2)
                             if let interests = profile.user.interests, !interests.isEmpty {
-                                Text(interests.prefix(4).joined(separator: " · ")).font(.caption2).foregroundStyle(.teal)
+                                Text(interests.prefix(3).joined(separator: " · ")).font(.caption2).foregroundStyle(.teal).lineLimit(1)
                             }
-                            HStack(spacing: 14) {
-                                Text("\(profile.stats.followers) 粉丝")
-                                Text("\(profile.posts.count) 地点内容")
-                                Text("\(profile.stats.likes) 获赞")
+                            HStack(spacing: 0) {
+                                profileMetric(profile.stats.followers, "粉丝")
+                                profileMetric(profile.posts.count, "地点")
+                                profileMetric(profile.stats.likes, "获赞")
                             }
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Button(profile.isFollowing ? "已关注" : "关注") { Task { await follow() } }
-                            .buttonStyle(.borderedProminent).tint(.teal)
                     }
                     .padding(14)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
@@ -1307,10 +1329,24 @@ struct PublicProfileSheet: View {
                 PostDetailView(post: post)
                     .environmentObject(session)
             }
+            .sheet(item: $conversation) { conversation in
+                NavigationStack {
+                    ChatView(conversation: conversation)
+                        .environmentObject(session)
+                }
+            }
             .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
                 Button("知道了") { notice = nil }
             } message: { Text(notice ?? "") }
         }
+    }
+
+    private func profileMetric(_ value: Int, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value.compactSocialCount).font(.caption.bold()).lineLimit(1)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @MainActor private func load() async {
@@ -1322,6 +1358,22 @@ struct PublicProfileSheet: View {
         guard let token = session.accessToken else { return }
         _ = try? await APIClient.shared.toggleFollow(token: token, userId: userId)
         await load()
+    }
+
+    @MainActor private func openChat() async {
+        guard let token = session.accessToken, let user = profile?.user else { return }
+        do {
+            let id = try await APIClient.shared.directConversation(token: token, userId: userId)
+            conversation = ConversationSummary(
+                id: id,
+                participants: [user],
+                lastMessage: nil,
+                unreadCount: 0,
+                updatedAt: ISO8601DateFormatter().string(from: Date())
+            )
+        } catch {
+            notice = error.localizedDescription
+        }
     }
 
     @MainActor private func report() async {

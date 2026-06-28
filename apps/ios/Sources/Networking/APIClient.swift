@@ -67,6 +67,7 @@ struct PostSummary: Decodable, Identifiable {
     let mediaAssets: [PostMedia]
     let locked: Bool?
     let accessQuestion: String?
+    let liked: Bool?
 }
 
 struct PostCollection: Decodable {

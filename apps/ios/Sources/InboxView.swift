@@ -204,7 +204,7 @@ private struct ConversationRow: View {
     }
 }
 
-private struct ChatView: View {
+struct ChatView: View {
     @EnvironmentObject private var session: AppSession
     @StateObject private var realtime = RealtimeMessagesClient()
     let conversation: ConversationSummary

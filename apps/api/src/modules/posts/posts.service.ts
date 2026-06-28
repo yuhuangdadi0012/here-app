@@ -131,7 +131,7 @@ export class PostsService {
     const items = candidates
       .sort((left, right) => this.recommendationScore(right, now) - this.recommendationScore(left, now))
       .slice(0, 60);
-    return { items };
+    return { items: await this.withLikedState(items, viewerId) };
   }
 
   async nearby(
@@ -170,7 +170,7 @@ export class PostsService {
       .filter(({ distanceMeters }) => distanceMeters <= radiusKm * 1000)
       .sort((left, right) => this.nearbyScore(right, preferenceTerms, radiusKm) - this.nearbyScore(left, preferenceTerms, radiusKm))
       .slice(0, 100);
-    return { items };
+    return { items: await this.withLikedState(items, viewerId) };
   }
 
   async placePosts(placeId: string, dto: PlacePostsDto, viewerId?: string) {
@@ -200,24 +200,25 @@ export class PostsService {
         allowedViewers: viewerId ? { where: { userId: viewerId }, select: { id: true } } : false
       }
     });
+    const visibleItems = items.flatMap((post) => {
+      const owner = viewerId === post.userId;
+      const selectedAllowed = post.visibility === PostVisibility.selected_friends
+        && (owner || (Array.isArray(post.allowedViewers) && post.allowedViewers.length > 0));
+      if (post.visibility === PostVisibility.selected_friends && !selectedAllowed) return [];
+      const unlocked = post.visibility !== PostVisibility.answer_required
+        || owner
+        || (Array.isArray(post.accessGrants) && post.accessGrants.length > 0);
+      const { accessAnswerHash: _, accessGrants: __, allowedViewers: ___, ...safePost } = post;
+      return [{
+        ...safePost,
+        locked: !unlocked,
+        description: unlocked ? safePost.description : null,
+        mediaAssets: unlocked ? safePost.mediaAssets : []
+      }];
+    });
     return {
       place,
-      items: items.flatMap((post) => {
-        const owner = viewerId === post.userId;
-        const selectedAllowed = post.visibility === PostVisibility.selected_friends
-          && (owner || (Array.isArray(post.allowedViewers) && post.allowedViewers.length > 0));
-        if (post.visibility === PostVisibility.selected_friends && !selectedAllowed) return [];
-        const unlocked = post.visibility !== PostVisibility.answer_required
-          || owner
-          || (Array.isArray(post.accessGrants) && post.accessGrants.length > 0);
-        const { accessAnswerHash: _, accessGrants: __, allowedViewers: ___, ...safePost } = post;
-        return [{
-          ...safePost,
-          locked: !unlocked,
-          description: unlocked ? safePost.description : null,
-          mediaAssets: unlocked ? safePost.mediaAssets : []
-        }];
-      })
+      items: await this.withLikedState(visibleItems, viewerId)
     };
   }
 
@@ -250,7 +251,7 @@ export class PostsService {
       take: 100,
       include: postInclude
     });
-    return { items };
+    return { items: await this.withLikedState(items, userId) };
   }
 
   async toggleLike(userId: string, postId: string) {
@@ -406,6 +407,16 @@ export class PostsService {
     });
     if (!post) throw new NotFoundException('Post not found or not available');
     return post;
+  }
+
+  private async withLikedState<T extends { id: string }>(items: T[], viewerId?: string) {
+    if (!viewerId || items.length === 0) return items.map((item) => ({ ...item, liked: false }));
+    const likes = await this.prisma.postLike.findMany({
+      where: { userId: viewerId, postId: { in: items.map(({ id }) => id) } },
+      select: { postId: true }
+    });
+    const likedIds = new Set(likes.map(({ postId }) => postId));
+    return items.map((item) => ({ ...item, liked: likedIds.has(item.id) }));
   }
 
   async pendingReview() {

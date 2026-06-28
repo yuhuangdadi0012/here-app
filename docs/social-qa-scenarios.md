@@ -23,6 +23,7 @@ These scenarios validate the intended loop: content is tied to a real time and p
 2. Tap a search result marker on the Map tab. Expected: the same location sheet opens; markers are controls rather than decorative labels.
 3. Tap a media card in the location sheet. Expected: the selected post opens and its comment, creator and share actions remain available.
 4. Check profile map, nearby map, publish search and shared posts. Expected: each visible place or media marker has a working navigation action.
+5. Change the Map tab distance and time filters. Expected: the map only shows posts inside the chosen radius/time range; it does not fall back to nationwide content when nearby is empty.
 
 ## Regression and safety
 

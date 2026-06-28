@@ -18,6 +18,8 @@ struct MapPreviewView: View {
     @State private var selectedLocation: LocationSelection?
     @State private var isLoading = false
     @State private var usesSatellite = false
+    @State private var radiusKm = 10.0
+    @State private var timeRange = "all"
     @State private var errorMessage: String?
 
     var body: some View {
@@ -68,6 +70,8 @@ struct MapPreviewView: View {
                 )
                 Task { await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude) }
             }
+            .onChange(of: radiusKm) { _, _ in Task { await reloadNearby() } }
+            .onChange(of: timeRange) { _, _ in Task { await reloadNearby() } }
             .fullScreenCover(item: $selectedPost) { post in
                 PostDetailView(post: post).environmentObject(session)
             }
@@ -144,6 +148,23 @@ struct MapPreviewView: View {
                 Spacer()
                 if isLoading { ProgressView() }
             }
+            HStack(spacing: 8) {
+                Menu {
+                    Button("1 公里") { radiusKm = 1 }
+                    Button("10 公里") { radiusKm = 10 }
+                    Button("同城 50 公里") { radiusKm = 50 }
+                    Button("旅行发现 500 公里") { radiusKm = 500 }
+                } label: {
+                    Label(radiusTitle, systemImage: "location.circle.fill")
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.teal.opacity(0.18), in: Capsule())
+                }
+                mapFilter("此刻", value: "moment")
+                mapFilter("今天", value: "today")
+                mapFilter("全部", value: "all")
+            }
+            .font(.caption.bold())
 
             if let errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
@@ -194,16 +215,36 @@ struct MapPreviewView: View {
             let nearby = try await APIClient.shared.nearbyPosts(
                 latitude: latitude,
                 longitude: longitude,
-                radiusKm: 1800,
+                radiusKm: radiusKm,
+                timeRange: timeRange,
                 token: session.accessToken
             )
-            posts = nearby.isEmpty
-                ? try await APIClient.shared.publicFeed(token: session.accessToken).filter { $0.latitude != nil && $0.longitude != nil }
-                : nearby
+            posts = nearby
             fitPosts()
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    @MainActor
+    private func reloadNearby() async {
+        let coordinate = locationManager.location?.coordinate
+            ?? CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737)
+        await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude)
+    }
+
+    private var radiusTitle: String {
+        if radiusKm < 2 { return "1km" }
+        if radiusKm < 20 { return "10km" }
+        if radiusKm < 100 { return "同城" }
+        return "旅行"
+    }
+
+    private func mapFilter(_ title: String, value: String) -> some View {
+        Button(title) { timeRange = value }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(timeRange == value ? Color.teal.opacity(0.28) : Color.white.opacity(0.18), in: Capsule())
     }
 
     private func fitPosts() {

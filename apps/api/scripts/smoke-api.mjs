@@ -77,6 +77,9 @@ async function main() {
   const comment = await request(`/posts/${post.id}/comments`, json('POST', token, { text: 'Here smoke comment' }));
   const commentLike = await request(`/posts/comments/${comment.id}/like`, { method: 'POST', headers });
   assert.equal(commentLike.liked, true);
+  const commentsAfterLike = await request(`/posts/${post.id}/comments`, { headers });
+  const persistedComment = commentsAfterLike.items.find((item) => item.id === comment.id);
+  assert.equal(persistedComment?.liked, true, 'comment liked state should persist after reload');
 
   const report = await request('/safety/reports', json('POST', token, {
     targetType: 'comment',
@@ -88,6 +91,8 @@ async function main() {
   const conversation = await request(`/messages/direct/${friendId}`, { method: 'POST', headers });
   const message = await request(`/messages/conversations/${conversation.id}`, json('POST', token, { text: 'Here smoke message' }));
   assert.equal(message.text, 'Here smoke message');
+  const conversations = await request('/messages/conversations', { headers });
+  assert.ok(conversations.items.some((item) => item.id === conversation.id), 'direct conversation should appear in inbox');
 
   const voice = new FormData();
   voice.append('durationMs', '1000');

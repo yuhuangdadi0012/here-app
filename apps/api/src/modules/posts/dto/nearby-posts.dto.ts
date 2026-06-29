@@ -17,11 +17,15 @@ export class NearbyPostsDto {
   @IsOptional()
   @Transform(({ value }) => Number(value))
   @IsNumber()
-  @Min(1)
+  @Min(0.1)
   @Max(5000)
   radiusKm = 100;
 
   @IsOptional()
   @IsIn(['moment', 'today', 'week', 'month', 'all'])
   timeRange: 'moment' | 'today' | 'week' | 'month' | 'all' = 'all';
+
+  @IsOptional()
+  @IsIn(['latest', 'hot', 'history'])
+  sort: 'latest' | 'hot' | 'history' = 'hot';
 }

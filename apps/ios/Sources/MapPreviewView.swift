@@ -1,6 +1,7 @@
 import CoreLocation
 import MapKit
 import SwiftUI
+import UIKit
 
 struct MapPreviewView: View {
     @EnvironmentObject private var session: AppSession
@@ -20,12 +21,22 @@ struct MapPreviewView: View {
     @State private var usesSatellite = false
     @State private var radiusKm = 10.0
     @State private var timeRange = "all"
+    @State private var sort = "hot"
     @State private var errorMessage: String?
+    @State private var visibleRegion = MKCoordinateRegion(
+        center: CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737),
+        span: MKCoordinateSpan(latitudeDelta: 8, longitudeDelta: 8)
+    )
 
     var body: some View {
         NavigationStack {
             ZStack(alignment: .bottom) {
                 styledMap
+                VStack {
+                    mapStatusCard
+                    Spacer()
+                }
+                .padding(.top, 8)
                 nearbyPanel
             }
             .navigationTitle("附近现场")
@@ -46,6 +57,7 @@ struct MapPreviewView: View {
                 }
             }
             .task {
+                locationManager.requestLocation()
                 await loadNearby(latitude: 31.2304, longitude: 121.4737)
 #if DEBUG
                 if let qaQuery = ProcessInfo.processInfo.environment["HERE_QA_PLACE_QUERY"],
@@ -72,6 +84,7 @@ struct MapPreviewView: View {
             }
             .onChange(of: radiusKm) { _, _ in Task { await reloadNearby() } }
             .onChange(of: timeRange) { _, _ in Task { await reloadNearby() } }
+            .onChange(of: sort) { _, _ in Task { await reloadNearby() } }
             .fullScreenCover(item: $selectedPost) { post in
                 PostDetailView(post: post).environmentObject(session)
             }
@@ -93,25 +106,22 @@ struct MapPreviewView: View {
     private var contentMap: some View {
         Map(position: $cameraPosition) {
             UserAnnotation()
-            ForEach(posts) { post in
-                if let lat = post.latitude?.value, let lon = post.longitude?.value {
-                    Annotation(post.place?.name ?? "附近内容", coordinate: .init(latitude: lat, longitude: lon), anchor: .bottom) {
-                        Button { selectedPost = post } label: {
-                            AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
-                                if let image = phase.image { image.resizable().scaledToFill() }
-                                else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
-                            }
-                            .frame(width: 52, height: 52)
-                            .clipShape(Circle())
-                            .overlay { Circle().stroke(.white, lineWidth: 3) }
-                            .overlay(alignment: .bottomLeading) {
-                                if post.mediaAssets.first?.mediaType == "video" {
-                                    Image(systemName: "play.fill").font(.caption).foregroundStyle(.white).padding(5)
-                                }
-                            }
-                            .shadow(radius: 5, y: 3)
+            ForEach(mapClusters) { cluster in
+                Annotation(cluster.title, coordinate: cluster.coordinate, anchor: .bottom) {
+                    Button {
+                        if let post = cluster.posts.first, cluster.posts.count == 1 {
+                            selectedPost = post
+                        } else {
+                            focus(on: cluster)
+                        }
+                    } label: {
+                        if let post = cluster.posts.first, cluster.posts.count == 1 {
+                            postMarker(post)
+                        } else {
+                            clusterMarker(cluster)
                         }
                     }
+                    .buttonStyle(.plain)
                 }
             }
             ForEach(places) { place in
@@ -134,6 +144,50 @@ struct MapPreviewView: View {
             }
         }
         .ignoresSafeArea(edges: .bottom)
+        .onMapCameraChange(frequency: .onEnd) { context in
+            visibleRegion = context.region
+        }
+    }
+
+    private var mapStatusCard: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: locationManager.authorizationStatus == .denied ? "location.slash" : "location.fill")
+                .foregroundStyle(.teal)
+                .frame(width: 28, height: 28)
+                .background(.white.opacity(0.72), in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(locationManager.locationName)
+                    .font(.subheadline.bold())
+                Text(locationStatusText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Spacer()
+            if locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted {
+                Button("设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .font(.caption.bold())
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 12)
+    }
+
+    private var locationStatusText: String {
+        if let message = locationManager.locationErrorMessage { return message }
+        if locationManager.authorizationStatus == .notDetermined {
+            return "允许定位后会展示附近公开内容；Here 不会默认公开你的精准位置。"
+        }
+        if locationManager.location == nil {
+            return "正在定位，也可以直接搜索城市、学校、商场或景点。"
+        }
+        return "正在按你选择的距离展示附近公开照片和视频。"
     }
 
     private var nearbyPanel: some View {
@@ -150,19 +204,31 @@ struct MapPreviewView: View {
             }
             HStack(spacing: 8) {
                 Menu {
+                    Button("100 米") { radiusKm = 0.1 }
+                    Button("500 米") { radiusKm = 0.5 }
                     Button("1 公里") { radiusKm = 1 }
+                    Button("5 公里") { radiusKm = 5 }
                     Button("10 公里") { radiusKm = 10 }
-                    Button("同城 50 公里") { radiusKm = 50 }
-                    Button("旅行发现 500 公里") { radiusKm = 500 }
                 } label: {
                     Label(radiusTitle, systemImage: "location.circle.fill")
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(Color.teal.opacity(0.18), in: Capsule())
                 }
-                mapFilter("此刻", value: "moment")
                 mapFilter("今天", value: "today")
-                mapFilter("全部", value: "all")
+                mapFilter("本周", value: "week")
+                mapFilter("本月", value: "month")
+                mapFilter("全部历史", value: "all")
+                Menu {
+                    Button("最新") { sort = "latest" }
+                    Button("热门") { sort = "hot" }
+                    Button("历史") { sort = "history" }
+                } label: {
+                    Label(sortTitle, systemImage: "arrow.up.arrow.down")
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.white.opacity(0.18), in: Capsule())
+                }
             }
             .font(.caption.bold())
 
@@ -217,6 +283,7 @@ struct MapPreviewView: View {
                 longitude: longitude,
                 radiusKm: radiusKm,
                 timeRange: timeRange,
+                sort: sort,
                 token: session.accessToken
             )
             posts = nearby
@@ -234,10 +301,19 @@ struct MapPreviewView: View {
     }
 
     private var radiusTitle: String {
+        if radiusKm < 0.2 { return "100m" }
+        if radiusKm < 0.8 { return "500m" }
         if radiusKm < 2 { return "1km" }
-        if radiusKm < 20 { return "10km" }
-        if radiusKm < 100 { return "同城" }
-        return "旅行"
+        if radiusKm < 8 { return "5km" }
+        return "10km"
+    }
+
+    private var sortTitle: String {
+        switch sort {
+        case "latest": return "最新"
+        case "history": return "历史"
+        default: return "热门"
+        }
     }
 
     private func mapFilter(_ title: String, value: String) -> some View {
@@ -275,5 +351,83 @@ struct MapPreviewView: View {
     private func focus(on place: Place) {
         guard let lat = place.latitude?.value, let lon = place.longitude?.value else { return }
         cameraPosition = .region(.init(center: .init(latitude: lat, longitude: lon), span: .init(latitudeDelta: 0.08, longitudeDelta: 0.08)))
+    }
+
+    private var mapClusters: [MapPostCluster] {
+        let longitudeCell = max(0.002, visibleRegion.span.longitudeDelta / 7)
+        let latitudeCell = max(0.002, visibleRegion.span.latitudeDelta / 10)
+        let grouped = Dictionary(grouping: posts.compactMap { post -> PostSummary? in
+            post.feedCoordinate == nil ? nil : post
+        }) { post in
+            let coordinate = post.feedCoordinate ?? .init(latitude: 0, longitude: 0)
+            let column = Int(floor(coordinate.longitude / longitudeCell))
+            let row = Int(floor(coordinate.latitude / latitudeCell))
+            return "\(row):\(column)"
+        }
+        return grouped.map { key, posts in MapPostCluster(id: key, posts: posts) }
+    }
+
+    private func focus(on cluster: MapPostCluster) {
+        cameraPosition = .region(.init(
+            center: cluster.coordinate,
+            span: .init(
+                latitudeDelta: max(0.02, visibleRegion.span.latitudeDelta / 2.6),
+                longitudeDelta: max(0.02, visibleRegion.span.longitudeDelta / 2.6)
+            )
+        ))
+    }
+
+    private func postMarker(_ post: PostSummary) -> some View {
+        AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+            if let image = phase.image { image.resizable().scaledToFill() }
+            else { Color.teal.overlay { Image(systemName: "photo").foregroundStyle(.white) } }
+        }
+        .frame(width: 52, height: 52)
+        .clipShape(Circle())
+        .overlay { Circle().stroke(.white, lineWidth: 3) }
+        .overlay(alignment: .bottomLeading) {
+            if post.mediaAssets.first?.mediaType == "video" {
+                Image(systemName: "play.fill").font(.caption).foregroundStyle(.white).padding(5)
+            }
+        }
+        .shadow(radius: 5, y: 3)
+    }
+
+    private func clusterMarker(_ cluster: MapPostCluster) -> some View {
+        VStack(spacing: 3) {
+            ZStack {
+                Circle().fill(.teal.gradient)
+                Text("\(cluster.posts.count)")
+                    .font(.headline.bold())
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 56, height: 56)
+            .overlay { Circle().stroke(.white, lineWidth: 3) }
+            Text(cluster.title)
+                .font(.caption2.bold())
+                .lineLimit(1)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .shadow(radius: 5, y: 3)
+    }
+}
+
+private struct MapPostCluster: Identifiable {
+    let id: String
+    let posts: [PostSummary]
+
+    var coordinate: CLLocationCoordinate2D {
+        let coordinates = posts.compactMap(\.feedCoordinate)
+        guard !coordinates.isEmpty else { return .init(latitude: 0, longitude: 0) }
+        return .init(
+            latitude: coordinates.map(\.latitude).reduce(0, +) / Double(coordinates.count),
+            longitude: coordinates.map(\.longitude).reduce(0, +) / Double(coordinates.count)
+        )
+    }
+
+    var title: String {
+        posts.first?.place?.name ?? "\(posts.count) 个内容"
     }
 }

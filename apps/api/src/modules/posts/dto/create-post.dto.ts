@@ -1,4 +1,4 @@
-import { PostType, PostVisibility } from '@prisma/client';
+import { LocationVisibilityMode, PostContentType, PostType, PostVisibility } from '@prisma/client';
 import { Transform } from 'class-transformer';
 import { IsArray, IsDateString, IsEnum, IsOptional, IsString, IsUUID, Length } from 'class-validator';
 
@@ -6,6 +6,10 @@ export class CreatePostDto {
   @IsOptional()
   @IsEnum(PostType)
   type: PostType = PostType.photo;
+
+  @IsOptional()
+  @IsEnum(PostContentType)
+  contentType: PostContentType = PostContentType.daily;
 
   @IsOptional()
   @IsString()
@@ -20,6 +24,10 @@ export class CreatePostDto {
   @IsOptional()
   @IsEnum(PostVisibility)
   visibility: PostVisibility = PostVisibility.private;
+
+  @IsOptional()
+  @IsEnum(LocationVisibilityMode)
+  locationVisibilityMode: LocationVisibilityMode = LocationVisibilityMode.precise;
 
   @IsUUID()
   placeId!: string;

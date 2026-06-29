@@ -7,8 +7,8 @@ export class PlacePostsDto {
   query?: string;
 
   @IsOptional()
-  @IsIn(['newest', 'hot'])
-  sort: 'newest' | 'hot' = 'newest';
+  @IsIn(['newest', 'latest', 'hot', 'history', 'mine'])
+  sort: 'newest' | 'latest' | 'hot' | 'history' | 'mine' = 'newest';
 
   @IsOptional()
   @IsDateString()

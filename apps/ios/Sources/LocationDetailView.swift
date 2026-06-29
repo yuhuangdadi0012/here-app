@@ -41,9 +41,13 @@ struct LocationDetailView: View {
     @State private var lockedPost: PostSummary?
     @State private var answer = ""
     @State private var notice: String?
+    @State private var showsNotice = false
     @State private var commentsPost: PostSummary?
     @State private var profileUser: PostUser?
     @State private var sharePost: PostSummary?
+    @State private var timeline: PlaceTimeline?
+    @State private var timelineRange = "all"
+    @State private var selectedYear: Int?
 
     init(location: LocationSelection) {
         self.location = location
@@ -57,52 +61,125 @@ struct LocationDetailView: View {
                 Map(position: $position) { Marker(location.name, coordinate: location.coordinate).tint(.teal) }
                     .mapStyle(.standard(elevation: .realistic)).frame(height: 210)
 
-                VStack(spacing: 10) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(location.name).font(.headline)
-                            Text(location.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                        Button { layout = layout == .grid ? .feed : .grid } label: {
-                            Image(systemName: layout == .grid ? "rectangle.portrait.on.rectangle.portrait" : "square.grid.2x2")
-                        }
-                    }
-                    HStack {
-                        Image(systemName: "magnifyingglass")
-                        TextField("搜索班级、届别、活动或人物", text: $query)
-                        if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark.circle.fill") } }
-                    }
-                    .padding(.horizontal, 12).frame(height: 42).background(Color(.secondarySystemBackground), in: Capsule())
-                    HStack {
-                        Picker("排序", selection: $sort) { Text("最新").tag("newest"); Text("热榜").tag("hot") }.pickerStyle(.segmented)
-                        Toggle("日期", isOn: $usesDateFilter).labelsHidden()
-                        Image(systemName: "calendar").foregroundStyle(.secondary)
-                    }
-                    if usesDateFilter {
-                        HStack { DatePicker("从", selection: $fromDate, displayedComponents: .date); DatePicker("到", selection: $toDate, displayedComponents: .date) }.font(.caption)
-                    }
-                }
+                detailControls
                 .padding(14).background(.bar)
 
-                Group {
-                    if posts.isEmpty { ContentUnavailableView("没有符合条件的回忆", systemImage: "photo.on.rectangle.angled") }
-                    else if layout == .grid { gridContent }
-                    else { feedContent }
-                }
+                postContent
             }
             .navigationTitle("地点内容")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
             .task(id: query + sort + String(usesDateFilter) + fromDate.description + toDate.description) { await load() }
+            .task(id: timelineRange + String(selectedYear ?? 0)) { await loadTimeline() }
             .fullScreenCover(item: $selectedPost) { PostDetailView(post: $0).environmentObject(session) }
             .sheet(item: $lockedPost) { post in unlockSheet(post) }
             .sheet(item: $commentsPost) { CommentsSheet(post: $0).environmentObject(session) }
             .sheet(item: $profileUser) { PublicProfileSheet(userId: $0.id).environmentObject(session) }
             .sheet(item: $sharePost) { ShareToChatSheet(post: $0).environmentObject(session) }
-            .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) { Button("知道了") {} } message: { Text(notice ?? "") }
+            .alert("提示", isPresented: noticeBinding) {
+                Button("知道了") {}
+            } message: {
+                Text(notice ?? "")
+            }
         }
     }
+
+    private var noticeBinding: Binding<Bool> {
+        Binding(
+            get: { showsNotice },
+            set: { value in
+                showsNotice = value
+                if !value { notice = nil }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var postContent: some View {
+        if posts.isEmpty {
+            ContentUnavailableView("没有符合条件的回忆", systemImage: "photo.on.rectangle.angled")
+        } else if layout == .grid {
+            gridContent
+        } else {
+            feedContent
+        }
+    }
+
+    private var detailControls: some View {
+        VStack(spacing: 10) {
+            detailHeader
+            if let timeline { timelineSummary(timeline) }
+            searchBar
+            sortBar
+            timelineFilters
+            if usesDateFilter { dateFilterBar }
+        }
+    }
+
+    private var searchBar: some View {
+        HStack {
+            Image(systemName: "magnifyingglass")
+            TextField("搜索班级、届别、活动或人物", text: $query)
+            if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+        .background(Color(.secondarySystemBackground), in: Capsule())
+    }
+
+    private var sortBar: some View {
+        HStack {
+            Picker("排序", selection: $sort) {
+                Text("最新").tag("newest")
+                Text("热榜").tag("hot")
+                Text("历史").tag("history")
+                Text("我的").tag("mine")
+            }
+            .pickerStyle(.segmented)
+            Toggle("日期", isOn: $usesDateFilter).labelsHidden()
+            Image(systemName: "calendar").foregroundStyle(.secondary)
+        }
+    }
+
+    private var dateFilterBar: some View {
+        HStack {
+            DatePicker("从", selection: $fromDate, displayedComponents: .date)
+            DatePicker("到", selection: $toDate, displayedComponents: .date)
+        }
+        .font(.caption)
+    }
+
+    private var detailHeader: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(location.name).font(.headline)
+                Text(location.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            headerActions
+            Button("完成") { dismiss() }
+                .font(.caption.bold())
+        }
+    }
+
+    private var headerActions: some View {
+        HStack(spacing: 8) {
+            if let timeline {
+                Button(timeline.collected ? "已收藏" : "收藏") { Task { await toggleCollection() } }
+                    .font(.caption.bold())
+                    .buttonStyle(.bordered)
+                ShareLink(item: shareText) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+            }
+            Button { layout = layout == .grid ? .feed : .grid } label: {
+                Image(systemName: layout == .grid ? "rectangle.portrait.on.rectangle.portrait" : "square.grid.2x2")
+            }
+        }
+    }
+
+    private var shareText: String { "\(location.name) · Here 此地" }
 
     private var gridContent: some View {
         ScrollView {
@@ -155,6 +232,68 @@ struct LocationDetailView: View {
 
     private func open(_ post: PostSummary) { post.locked == true ? (lockedPost = post) : (selectedPost = post) }
 
+    private func timelineSummary(_ timeline: PlaceTimeline) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("\(timeline.stats.postCount) 段地点记忆", systemImage: "clock.arrow.circlepath")
+                Spacer()
+                Label("\(timeline.stats.collectionCount)", systemImage: "star.fill")
+            }
+            .font(.caption.bold())
+            HStack(spacing: 8) {
+                timelineMetric("今天", timeline.buckets.today)
+                timelineMetric("本周", timeline.buckets.week)
+                timelineMetric("本月", timeline.buckets.month)
+                timelineMetric("今年", timeline.buckets.year)
+                timelineMetric("全部", timeline.buckets.all)
+            }
+        }
+        .padding(11)
+        .background(Color.teal.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func timelineMetric(_ label: String, _ value: Int) -> some View {
+        VStack(spacing: 2) {
+            Text("\(value)").font(.caption.bold())
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var timelineFilters: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                timelineFilter("今天", value: "today")
+                timelineFilter("本周", value: "week")
+                timelineFilter("本月", value: "month")
+                timelineFilter("今年", value: "year")
+                timelineFilter("全部历史", value: "all")
+                ForEach(timeline?.buckets.years.prefix(6) ?? []) { bucket in
+                    Button("\(bucket.year)年 \(bucket.count)") {
+                        selectedYear = bucket.year
+                        timelineRange = "all"
+                        Task { await loadTimeline() }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(selectedYear == bucket.year ? Color.teal.opacity(0.26) : Color(.secondarySystemBackground), in: Capsule())
+                }
+            }
+            .font(.caption.bold())
+        }
+    }
+
+    private func timelineFilter(_ title: String, value: String) -> some View {
+        Button(title) {
+            selectedYear = nil
+            timelineRange = value
+            Task { await loadTimeline() }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(timelineRange == value && selectedYear == nil ? Color.teal.opacity(0.26) : Color(.secondarySystemBackground), in: Capsule())
+    }
+
     private func unlockSheet(_ post: PostSummary) -> some View {
         NavigationStack {
             Form { Section("发布者的问题") { Text(post.accessQuestion ?? "请回答问题"); TextField("输入答案", text: $answer) } }
@@ -168,10 +307,42 @@ struct LocationDetailView: View {
         posts = (try? await APIClient.shared.placePosts(token: session.accessToken, placeId: id, query: query, sort: sort, from: usesDateFilter ? fromDate : nil, to: usesDateFilter ? toDate : nil)) ?? []
     }
 
+    @MainActor private func loadTimeline() async {
+        guard let id = UUID(uuidString: location.id) else { return }
+        timeline = try? await APIClient.shared.placeTimeline(token: session.accessToken, placeId: id, range: timelineRange, year: selectedYear)
+    }
+
+    @MainActor private func toggleCollection() async {
+        guard let token = session.accessToken, let id = UUID(uuidString: location.id) else { return }
+        do {
+            let collected = try await APIClient.shared.togglePlaceCollection(token: token, placeId: id)
+            if let old = timeline {
+                timeline = PlaceTimeline(
+                    place: old.place,
+                    stats: old.stats,
+                    collected: collected,
+                    buckets: old.buckets,
+                    latest: old.latest,
+                    hot: old.hot,
+                    mine: old.mine,
+                    publicHistory: old.publicHistory
+                )
+            } else {
+                await loadTimeline()
+            }
+        } catch {
+            notice = error.localizedDescription
+            showsNotice = true
+        }
+    }
+
     @MainActor private func unlock(_ post: PostSummary) async {
         guard let token = session.accessToken else { return }
         do { try await APIClient.shared.unlockPost(token: token, postId: post.id, answer: answer); lockedPost = nil; answer = ""; await load() }
-        catch { notice = error.localizedDescription }
+        catch {
+            notice = error.localizedDescription
+            showsNotice = true
+        }
     }
 
     private enum Layout { case grid, feed }

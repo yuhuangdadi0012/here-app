@@ -53,6 +53,8 @@ struct PostSummary: Decodable, Identifiable {
     let description: String?
     let status: String
     let visibility: String
+    let contentType: String?
+    let locationVisibilityMode: String?
     let shotAt: String?
     let publishedAt: String?
     let createdAt: String
@@ -196,6 +198,40 @@ struct PlacePostCollection: Decodable {
     let items: [PostSummary]
 }
 
+struct PlaceTimeline: Decodable {
+    let place: Place
+    let stats: PlaceTimelineStats
+    let collected: Bool
+    let buckets: PlaceTimelineBuckets
+    let latest: [PostSummary]
+    let hot: [PostSummary]
+    let mine: [PostSummary]
+    let publicHistory: [PostSummary]
+}
+
+struct PlaceTimelineStats: Decodable {
+    let postCount: Int
+    let collectionCount: Int
+}
+
+struct PlaceTimelineBuckets: Decodable {
+    let today: Int
+    let week: Int
+    let month: Int
+    let year: Int
+    let all: Int
+    let years: [PlaceTimelineYear]
+}
+
+struct PlaceTimelineYear: Decodable, Identifiable {
+    let year: Int
+    let count: Int
+    var id: Int { year }
+}
+
+struct PlaceCollectionResult: Decodable { let collected: Bool }
+struct DeletedPostResult: Decodable { let deleted: Bool }
+
 struct FlexibleDouble: Codable, Hashable {
     let value: Double
 
@@ -297,6 +333,7 @@ actor APIClient {
         longitude: Double,
         radiusKm: Double = 200,
         timeRange: String = "all",
+        sort: String = "hot",
         token: String? = nil
     ) async throws -> [PostSummary] {
         var components = URLComponents(url: baseURL.appendingPathComponent("posts/nearby"), resolvingAgainstBaseURL: false)!
@@ -304,7 +341,8 @@ actor APIClient {
             URLQueryItem(name: "latitude", value: String(latitude)),
             URLQueryItem(name: "longitude", value: String(longitude)),
             URLQueryItem(name: "radiusKm", value: String(radiusKm)),
-            URLQueryItem(name: "timeRange", value: timeRange)
+            URLQueryItem(name: "timeRange", value: timeRange),
+            URLQueryItem(name: "sort", value: sort)
         ]
         var request = URLRequest(url: components.url!)
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -378,6 +416,25 @@ actor APIClient {
 
     func registerShare(token: String, postId: UUID) async throws -> ShareResult {
         try await authorizedRequest(path: "posts/\(postId.uuidString)/share", token: token, method: "POST", as: ShareResult.self)
+    }
+
+    func placeTimeline(token: String?, placeId: UUID, range: String = "all", year: Int? = nil) async throws -> PlaceTimeline {
+        var components = URLComponents(url: baseURL.appendingPathComponent("places/\(placeId.uuidString)/timeline"), resolvingAgainstBaseURL: false)!
+        var items = [URLQueryItem(name: "range", value: range)]
+        if let year { items.append(.init(name: "year", value: String(year))) }
+        components.queryItems = items
+        var request = URLRequest(url: components.url!)
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return try await self.request(request, as: PlaceTimeline.self)
+    }
+
+    func togglePlaceCollection(token: String, placeId: UUID) async throws -> Bool {
+        try await authorizedRequest(
+            path: "places/\(placeId.uuidString)/collection",
+            token: token,
+            method: "POST",
+            as: PlaceCollectionResult.self
+        ).collected
     }
 
     func trackFeedEvent(token: String, postId: UUID, eventType: String, durationMs: Int? = nil) async throws {
@@ -543,14 +600,18 @@ actor APIClient {
         shotAt: Date,
         accessQuestion: String? = nil,
         accessAnswer: String? = nil,
-        selectedViewerIds: [UUID] = []
+        selectedViewerIds: [UUID] = [],
+        contentType: String = "daily",
+        locationVisibilityMode: String = "precise"
     ) async throws -> PostSummary {
         let boundary = "HereBoundary-\(UUID().uuidString)"
         var body = Data()
         body.appendFormField("type", value: mediaType, boundary: boundary)
+        body.appendFormField("contentType", value: contentType, boundary: boundary)
         body.appendFormField("placeId", value: placeId.uuidString, boundary: boundary)
         body.appendFormField("description", value: description, boundary: boundary)
         body.appendFormField("visibility", value: visibility, boundary: boundary)
+        body.appendFormField("locationVisibilityMode", value: locationVisibilityMode, boundary: boundary)
         body.appendFormField("shotAt", value: shotAt.ISO8601Format(), boundary: boundary)
         if let accessQuestion { body.appendFormField("accessQuestion", value: accessQuestion, boundary: boundary) }
         if let accessAnswer { body.appendFormField("accessAnswer", value: accessAnswer, boundary: boundary) }
@@ -570,6 +631,40 @@ actor APIClient {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         return try await self.request(request, as: PostSummary.self)
+    }
+
+    func updatePostPrivacy(
+        token: String,
+        postId: UUID,
+        visibility: String,
+        locationVisibilityMode: String,
+        accessQuestion: String? = nil,
+        accessAnswer: String? = nil,
+        selectedViewerIds: [UUID] = []
+    ) async throws -> PostSummary {
+        var body: [String: Any] = [
+            "visibility": visibility,
+            "locationVisibilityMode": locationVisibilityMode
+        ]
+        if let accessQuestion { body["accessQuestion"] = accessQuestion }
+        if let accessAnswer { body["accessAnswer"] = accessAnswer }
+        if !selectedViewerIds.isEmpty { body["selectedViewerIds"] = selectedViewerIds.map(\.uuidString) }
+        return try await authorizedAnyJSONRequest(
+            path: "posts/\(postId.uuidString)/privacy",
+            token: token,
+            method: "PATCH",
+            body: body,
+            as: PostSummary.self
+        )
+    }
+
+    func deletePost(token: String, postId: UUID) async throws {
+        _ = try await authorizedRequest(
+            path: "posts/\(postId.uuidString)",
+            token: token,
+            method: "DELETE",
+            as: DeletedPostResult.self
+        )
     }
 
     private func authRequest(path: String, body: [String: String]) async throws -> AuthResponse {

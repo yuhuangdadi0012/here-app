@@ -14,6 +14,7 @@ struct FeedView: View {
     @State private var followingMode = FollowingMode.feed
     @State private var nearbyRadiusKm = 10.0
     @State private var nearbyTimeRange = "all"
+    @State private var nearbySort = "hot"
     @State private var commentsPost: PostSummary?
     @State private var profileUser: PostUser?
     @State private var sharePost: PostSummary?
@@ -48,6 +49,7 @@ struct FeedView: View {
             }
             .onChange(of: nearbyRadiusKm) { _, _ in Task { await reloadNearby() } }
             .onChange(of: nearbyTimeRange) { _, _ in Task { await reloadNearby() } }
+            .onChange(of: nearbySort) { _, _ in Task { await reloadNearby() } }
             .sheet(item: $commentsPost) { post in
                 CommentsSheet(post: post)
                     .environmentObject(session)
@@ -92,7 +94,7 @@ struct FeedView: View {
                 immersiveFeed(posts: recommendedPosts)
             case .nearby:
                 VStack(spacing: 0) {
-                    NearbyFilterBar(radiusKm: $nearbyRadiusKm, timeRange: $nearbyTimeRange)
+                    NearbyFilterBar(radiusKm: $nearbyRadiusKm, timeRange: $nearbyTimeRange, sort: $nearbySort)
                     if nearbyMode == .map {
                         NearbyPostMap(posts: nearbyPosts) { detailPost = $0 }
                     } else {
@@ -192,6 +194,7 @@ struct FeedView: View {
                 longitude: coordinate.longitude,
                 radiusKm: nearbyRadiusKm,
                 timeRange: nearbyTimeRange,
+                sort: nearbySort,
                 token: token
             )
             async let following = APIClient.shared.followingFeed(token: token)
@@ -225,6 +228,7 @@ struct FeedView: View {
             longitude: longitude,
             radiusKm: nearbyRadiusKm,
             timeRange: nearbyTimeRange,
+            sort: nearbySort,
             token: session.accessToken
         )) ?? []
         nearbyPosts = loaded
@@ -267,22 +271,34 @@ private enum FollowingMode { case feed, list }
 private struct NearbyFilterBar: View {
     @Binding var radiusKm: Double
     @Binding var timeRange: String
+    @Binding var sort: String
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Menu {
+                    Button("100 米") { radiusKm = 0.1 }
+                    Button("500 米") { radiusKm = 0.5 }
                     Button("1 公里") { radiusKm = 1 }
+                    Button("5 公里") { radiusKm = 5 }
                     Button("10 公里") { radiusKm = 10 }
-                    Button("同城 50 公里") { radiusKm = 50 }
-                    Button("旅行发现 500 公里") { radiusKm = 500 }
                 } label: {
                     Label(radiusTitle, systemImage: "location.circle.fill")
                 }
-                filter("此刻", value: "moment")
                 filter("今天", value: "today")
                 filter("本周", value: "week")
+                filter("本月", value: "month")
                 filter("全部回忆", value: "all")
+                Menu {
+                    Button("最新") { sort = "latest" }
+                    Button("热门") { sort = "hot" }
+                    Button("历史") { sort = "history" }
+                } label: {
+                    Label(sortTitle, systemImage: "arrow.up.arrow.down.circle.fill")
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(Color.white.opacity(0.14), in: Capsule())
+                }
             }
             .font(.caption.bold())
             .padding(.horizontal, 12)
@@ -293,10 +309,19 @@ private struct NearbyFilterBar: View {
     }
 
     private var radiusTitle: String {
+        if radiusKm < 0.2 { return "100m" }
+        if radiusKm < 0.8 { return "500m" }
         if radiusKm < 2 { return "1km" }
-        if radiusKm < 20 { return "10km" }
-        if radiusKm < 100 { return "同城" }
-        return "旅行"
+        if radiusKm < 8 { return "5km" }
+        return "10km"
+    }
+
+    private var sortTitle: String {
+        switch sort {
+        case "latest": "最新"
+        case "history": "历史"
+        default: "热门"
+        }
     }
 
     private func filter(_ title: String, value: String) -> some View {
@@ -1495,6 +1520,8 @@ struct PostDetailView: View {
     @State private var profileUser: PostUser?
     @State private var sharePost: PostSummary?
     @State private var locationSelection: LocationSelection?
+    @State private var notice: String?
+    @State private var isDeleting = false
     var body: some View {
         ZStack(alignment: .topTrailing) {
             ImmersivePostView(
@@ -1506,12 +1533,73 @@ struct PostDetailView: View {
             )
             Button { dismiss() } label: { Image(systemName: "xmark").padding().background(.ultraThinMaterial, in: Circle()) }
                 .padding()
+            if post.user.id == session.user?.id {
+                VStack {
+                    HStack {
+                        ownerMenu
+                        Spacer()
+                    }
+                    .padding()
+                    Spacer()
+                }
+            }
         }
         .background(.black)
         .sheet(item: $commentsPost) { CommentsSheet(post: $0).environmentObject(session) }
         .sheet(item: $profileUser) { PublicProfileSheet(userId: $0.id).environmentObject(session) }
         .sheet(item: $sharePost) { ShareToChatSheet(post: $0).environmentObject(session) }
         .sheet(item: $locationSelection) { LocationDetailView(location: $0).environmentObject(session) }
+        .alert("内容操作", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+            Button("知道了") {}
+        } message: { Text(notice ?? "") }
+    }
+
+    private var ownerMenu: some View {
+        Menu {
+            Button("改为仅自己可见", systemImage: "lock.fill") {
+                Task { await updatePrivacy("private") }
+            }
+            Button("改为好友可见", systemImage: "person.2.fill") {
+                Task { await updatePrivacy("friends") }
+            }
+            Button("提交公开审核", systemImage: "globe.asia.australia.fill") {
+                Task { await updatePrivacy("public") }
+            }
+            Button("删除内容", systemImage: "trash", role: .destructive) {
+                Task { await deletePost() }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .padding()
+                .background(.ultraThinMaterial, in: Circle())
+        }
+    }
+
+    @MainActor private func updatePrivacy(_ visibility: String) async {
+        guard let token = session.accessToken else { return }
+        do {
+            _ = try await APIClient.shared.updatePostPrivacy(
+                token: token,
+                postId: post.id,
+                visibility: visibility,
+                locationVisibilityMode: post.locationVisibilityMode ?? "precise"
+            )
+            notice = visibility == "public" ? "已提交公开审核，通过后会出现在地点页和附近流。" : "隐私状态已更新。"
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    @MainActor private func deletePost() async {
+        guard let token = session.accessToken, !isDeleting else { return }
+        isDeleting = true
+        defer { isDeleting = false }
+        do {
+            try await APIClient.shared.deletePost(token: token, postId: post.id)
+            dismiss()
+        } catch {
+            notice = error.localizedDescription
+        }
     }
 }
 

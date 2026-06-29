@@ -1,9 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   FeedEventType,
+  LocationVisibilityMode,
   MediaStatus,
   MediaType,
   NotificationType,
+  PostContentType,
   PostStatus,
   PostType,
   PostVisibility,
@@ -20,6 +22,7 @@ import { SafetyService } from '../safety/safety.service';
 import { CreatePostDto } from './dto/create-post.dto';
 import { FeedEventDto } from './dto/feed-event.dto';
 import { PlacePostsDto } from './dto/place-posts.dto';
+import { UpdatePostPrivacyDto } from './dto/update-post-privacy.dto';
 
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/heic', 'image/heif', 'image/webp']);
 const VIDEO_MIME_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/x-m4v']);
@@ -60,22 +63,22 @@ export class PostsService {
     if (dto.visibility === PostVisibility.selected_friends && !dto.selectedViewerIds?.length) {
       throw new BadRequestException('Select at least one viewer');
     }
-    const isSensitiveLocation = place.isSensitive;
-    const latitude = isSensitiveLocation && !isPrivate ? Number(Number(place.latitude).toFixed(2)) : place.latitude;
-    const longitude = isSensitiveLocation && !isPrivate ? Number(Number(place.longitude).toFixed(2)) : place.longitude;
+    const coordinates = this.publicCoordinatesForPlace(place, dto.locationVisibilityMode, isPrivate);
     const post = await this.prisma.post.create({
       data: {
         userId,
         type: isVideo ? PostType.video : PostType.photo,
+        contentType: dto.contentType ?? PostContentType.daily,
         title: dto.title?.trim(),
         description: dto.description?.trim(),
         visibility: dto.visibility,
+        locationVisibilityMode: dto.locationVisibilityMode ?? LocationVisibilityMode.precise,
         placeId: dto.placeId,
-        latitude,
-        longitude,
-        geohash: isSensitiveLocation && !isPrivate ? null : place.geohash,
-        isSensitiveLocation,
-        locationPrecision: isSensitiveLocation && !isPrivate ? 2 : 7,
+        latitude: coordinates.latitude,
+        longitude: coordinates.longitude,
+        geohash: coordinates.geohash,
+        isSensitiveLocation: place.isSensitive,
+        locationPrecision: coordinates.precision,
         accessQuestion: dto.visibility === PostVisibility.answer_required ? dto.accessQuestion?.trim() : null,
         accessAnswerHash: dto.visibility === PostVisibility.answer_required ? await hash(dto.accessAnswer!.trim().toLowerCase(), 10) : null,
         shotAt: dto.shotAt ? new Date(dto.shotAt) : new Date(),
@@ -139,6 +142,7 @@ export class PostsService {
     longitude: number,
     radiusKm: number,
     timeRange: 'moment' | 'today' | 'week' | 'month' | 'all',
+    sort: 'latest' | 'hot' | 'history',
     viewerId?: string
   ) {
     const shotAfter = this.shotAfter(timeRange);
@@ -168,7 +172,7 @@ export class PostsService {
         ) * 1000)
       }))
       .filter(({ distanceMeters }) => distanceMeters <= radiusKm * 1000)
-      .sort((left, right) => this.nearbyScore(right, preferenceTerms, radiusKm) - this.nearbyScore(left, preferenceTerms, radiusKm))
+      .sort((left, right) => this.sortNearby(left, right, preferenceTerms, radiusKm, sort))
       .slice(0, 100);
     return { items: await this.withLikedState(items, viewerId) };
   }
@@ -186,12 +190,18 @@ export class PostsService {
         } : undefined,
         OR: dto.query ? [
           { title: { contains: dto.query, mode: 'insensitive' } },
-          { description: { contains: dto.query, mode: 'insensitive' } }
-        ] : undefined,
-        visibility: { in: [PostVisibility.public, PostVisibility.answer_required, PostVisibility.selected_friends] }
+          { description: { contains: dto.query, mode: 'insensitive' } },
+          { contentType: this.contentTypeForQuery(dto.query) }
+        ].filter(Boolean) as Prisma.PostWhereInput[] : undefined,
+        AND: [
+          this.visibleWhereForPlace(viewerId),
+          dto.sort === 'mine' && viewerId ? { userId: viewerId } : {}
+        ]
       },
       orderBy: dto.sort === 'hot'
         ? [{ likeCount: 'desc' }, { commentCount: 'desc' }, { publishedAt: 'desc' }]
+        : dto.sort === 'history'
+          ? [{ shotAt: 'asc' }, { publishedAt: 'asc' }]
         : [{ shotAt: 'desc' }, { publishedAt: 'desc' }],
       take: 120,
       include: {
@@ -220,6 +230,72 @@ export class PostsService {
       place,
       items: await this.withLikedState(visibleItems, viewerId)
     };
+  }
+
+  async updatePrivacy(userId: string, postId: string, dto: UpdatePostPrivacyDto) {
+    const post = await this.prisma.post.findFirst({
+      where: { id: postId, userId, status: { not: PostStatus.deleted } },
+      include: { place: true }
+    });
+    if (!post) throw new NotFoundException('Post not found');
+    if (dto.visibility === PostVisibility.answer_required && (!dto.accessQuestion || !dto.accessAnswer)) {
+      throw new BadRequestException('A question and answer are required');
+    }
+    if (dto.visibility === PostVisibility.selected_friends && !dto.selectedViewerIds?.length) {
+      throw new BadRequestException('Select at least one viewer');
+    }
+
+    const isPrivate = dto.visibility === PostVisibility.private;
+    const coordinates = post.place
+      ? this.publicCoordinatesForPlace(post.place, dto.locationVisibilityMode ?? post.locationVisibilityMode, isPrivate)
+      : { latitude: post.latitude, longitude: post.longitude, geohash: post.geohash, precision: post.locationPrecision };
+
+    const updated = await this.prisma.$transaction(async (transaction) => {
+      await transaction.postAllowedViewer.deleteMany({ where: { postId } });
+      const accessAnswerHash = dto.visibility === PostVisibility.answer_required
+        ? await hash(dto.accessAnswer!.trim().toLowerCase(), 10)
+        : null;
+      return transaction.post.update({
+        where: { id: postId },
+        data: {
+          visibility: dto.visibility,
+          locationVisibilityMode: dto.locationVisibilityMode ?? post.locationVisibilityMode,
+          latitude: coordinates.latitude,
+          longitude: coordinates.longitude,
+          geohash: coordinates.geohash,
+          locationPrecision: coordinates.precision,
+          accessQuestion: dto.visibility === PostVisibility.answer_required ? dto.accessQuestion?.trim() : null,
+          accessAnswerHash,
+          status: isPrivate ? PostStatus.published : PostStatus.pending_review,
+          publishedAt: isPrivate ? new Date() : null,
+          allowedViewers: dto.visibility === PostVisibility.selected_friends
+            ? { create: [...new Set(dto.selectedViewerIds)].map((allowedUserId) => ({ userId: allowedUserId })) }
+            : undefined
+        },
+        include: postInclude
+      });
+    });
+
+    return updated;
+  }
+
+  async delete(userId: string, postId: string) {
+    const post = await this.prisma.post.findFirst({
+      where: { id: postId, userId, status: { not: PostStatus.deleted } }
+    });
+    if (!post) throw new NotFoundException('Post not found');
+    await this.prisma.post.update({
+      where: { id: postId },
+      data: {
+        status: PostStatus.deleted,
+        deletedAt: new Date(),
+        publishedAt: null,
+        latitude: null,
+        longitude: null,
+        geohash: null
+      }
+    });
+    return { deleted: true };
   }
 
   async unlock(userId: string, postId: string, answer: string) {
@@ -400,6 +476,7 @@ export class PostsService {
         OR: viewerId ? [
           { visibility: PostVisibility.public },
           { userId: viewerId },
+          { visibility: PostVisibility.friends, user: { followers: { some: { followerId: viewerId } } } },
           { visibility: PostVisibility.answer_required, accessGrants: { some: { userId: viewerId } } },
           { visibility: PostVisibility.selected_friends, allowedViewers: { some: { userId: viewerId } } }
         ] : [{ visibility: PostVisibility.public }]
@@ -488,6 +565,75 @@ export class PostsService {
     const ageHours = Math.max(0, Date.now() - (post.publishedAt?.getTime() ?? Date.now())) / 3_600_000;
     const distanceScore = Math.max(0, 24 * (1 - post.distanceMeters / Math.max(1, radiusKm * 1000)));
     return interestScore + heatScore + distanceScore - Math.min(36, ageHours * 0.08);
+  }
+
+  private sortNearby(
+    left: { title: string | null; description: string | null; likeCount: number; commentCount: number; shareCount: number; publishedAt: Date | null; shotAt: Date | null; distanceMeters: number; place: { name: string; city: string | null } | null },
+    right: { title: string | null; description: string | null; likeCount: number; commentCount: number; shareCount: number; publishedAt: Date | null; shotAt: Date | null; distanceMeters: number; place: { name: string; city: string | null } | null },
+    preferenceTerms: string[],
+    radiusKm: number,
+    sort: 'latest' | 'hot' | 'history'
+  ) {
+    if (sort === 'latest') return (right.publishedAt?.getTime() ?? 0) - (left.publishedAt?.getTime() ?? 0);
+    if (sort === 'history') return (left.shotAt?.getTime() ?? 0) - (right.shotAt?.getTime() ?? 0);
+    return this.nearbyScore(right, preferenceTerms, radiusKm) - this.nearbyScore(left, preferenceTerms, radiusKm);
+  }
+
+  private visibleWhereForPlace(viewerId?: string): Prisma.PostWhereInput {
+    if (!viewerId) return { visibility: PostVisibility.public };
+    return {
+      OR: [
+        { visibility: PostVisibility.public },
+        { userId: viewerId },
+        { visibility: PostVisibility.friends, user: { followers: { some: { followerId: viewerId } } } },
+        { visibility: PostVisibility.answer_required },
+        { visibility: PostVisibility.selected_friends, allowedViewers: { some: { userId: viewerId } } }
+      ]
+    };
+  }
+
+  private contentTypeForQuery(query: string): Prisma.EnumPostContentTypeFilter | undefined {
+    const normalized = query.trim().toLowerCase();
+    const map: Record<string, PostContentType> = {
+      travel: PostContentType.travel,
+      '旅行': PostContentType.travel,
+      daily: PostContentType.daily,
+      '日常': PostContentType.daily,
+      school: PostContentType.school,
+      '学校': PostContentType.school,
+      company: PostContentType.company,
+      '公司': PostContentType.company,
+      restaurant: PostContentType.restaurant,
+      '餐厅': PostContentType.restaurant,
+      scenic: PostContentType.scenic,
+      '景点': PostContentType.scenic,
+      activity: PostContentType.activity,
+      '活动': PostContentType.activity,
+      other: PostContentType.other,
+      '其他': PostContentType.other
+    };
+    const equals = map[normalized];
+    return equals ? { equals } : undefined;
+  }
+
+  private publicCoordinatesForPlace(
+    place: { latitude: Prisma.Decimal | number; longitude: Prisma.Decimal | number; geohash: string; isSensitive: boolean },
+    mode: LocationVisibilityMode,
+    isPrivate: boolean
+  ) {
+    if (mode === LocationVisibilityMode.hidden) {
+      return { latitude: null, longitude: null, geohash: null, precision: 0 };
+    }
+    const shouldFuzz = mode === LocationVisibilityMode.fuzzy || (place.isSensitive && !isPrivate);
+    if (shouldFuzz) {
+      return {
+        latitude: Number(Number(place.latitude).toFixed(2)),
+        longitude: Number(Number(place.longitude).toFixed(2)),
+        geohash: null,
+        precision: 2
+      };
+    }
+    return { latitude: place.latitude, longitude: place.longitude, geohash: place.geohash, precision: 7 };
   }
 
   private recommendationScore(post: { likeCount: number; commentCount: number; shareCount: number; publishedAt: Date | null }, now: number) {

@@ -7,9 +7,9 @@ struct RootView: View {
         #if DEBUG
         let requestedTab = ProcessInfo.processInfo.environment["HERE_START_TAB"]
             .flatMap(AppTab.init(rawValue:))
-        _selectedTab = State(initialValue: requestedTab ?? .feed)
+        _selectedTab = State(initialValue: requestedTab ?? .map)
         #else
-        _selectedTab = State(initialValue: .feed)
+        _selectedTab = State(initialValue: .map)
         #endif
     }
 

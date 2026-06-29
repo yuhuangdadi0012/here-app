@@ -5,8 +5,11 @@ import Foundation
 final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     @Published private(set) var location: CLLocation?
     @Published private(set) var authorizationStatus: CLAuthorizationStatus
+    @Published private(set) var locationName = "手动浏览模式"
+    @Published private(set) var locationErrorMessage: String?
 
     private let manager = CLLocationManager()
+    private let geocoder = CLGeocoder()
 
     override init() {
         authorizationStatus = manager.authorizationStatus
@@ -20,8 +23,10 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse:
+            locationErrorMessage = nil
             manager.requestLocation()
         default:
+            locationErrorMessage = "定位未开启。你仍然可以搜索城市、学校、商场或景点浏览公开内容；Here 不会默认公开你的精准位置。"
             break
         }
     }
@@ -29,15 +34,32 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationStatus = manager.authorizationStatus
         if manager.authorizationStatus == .authorizedAlways || manager.authorizationStatus == .authorizedWhenInUse {
+            locationErrorMessage = nil
             manager.requestLocation()
+        } else if manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted {
+            locationErrorMessage = "定位权限未开启。你可以手动搜索地点继续浏览，发布时也可以选择模糊位置保护隐私。"
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        location = locations.last
+        guard let latest = locations.last else { return }
+        location = latest
+        locationErrorMessage = nil
+        updateLocationName(for: latest)
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        // Nearby discovery falls back to the launch city when location is unavailable.
+        locationErrorMessage = "暂时无法获取当前位置。你可以手动搜索地点继续浏览。"
+    }
+
+    private func updateLocationName(for location: CLLocation) {
+        geocoder.reverseGeocodeLocation(location) { [weak self] placemarks, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let placemark = placemarks?.first
+                let name = placemark?.name ?? placemark?.locality ?? placemark?.administrativeArea
+                self.locationName = name?.isEmpty == false ? name! : "当前位置"
+            }
+        }
     }
 }

@@ -1,9 +1,11 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Query, UseGuards } from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { SafeUser } from '../users/users.service';
 import { CreatePlaceDto } from './dto/create-place.dto';
 import { NearbyPlacesDto } from './dto/nearby-places.dto';
+import { PlaceTimelineDto } from './dto/place-timeline.dto';
 import { SearchPlacesDto } from './dto/search-places.dto';
 import { PlacesService } from './places.service';
 
@@ -19,6 +21,22 @@ export class PlacesController {
   @Get('nearby')
   nearby(@Query() query: NearbyPlacesDto) {
     return this.placesService.nearby(query);
+  }
+
+  @Get(':id/timeline')
+  @UseGuards(OptionalJwtAuthGuard)
+  timeline(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Query() query: PlaceTimelineDto,
+    @CurrentUser() user?: SafeUser
+  ) {
+    return this.placesService.timeline(id, query, user?.id);
+  }
+
+  @Post(':id/collection')
+  @UseGuards(JwtAuthGuard)
+  toggleCollection(@CurrentUser() user: SafeUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.placesService.toggleCollection(user.id, id);
   }
 
   @Get(':id')

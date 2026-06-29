@@ -1,9 +1,11 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
+  Patch,
   Post,
   Query,
   UploadedFile,
@@ -21,6 +23,7 @@ import { FeedEventDto } from './dto/feed-event.dto';
 import { NearbyPostsDto } from './dto/nearby-posts.dto';
 import { PlacePostsDto } from './dto/place-posts.dto';
 import { UnlockPostDto } from './dto/unlock-post.dto';
+import { UpdatePostPrivacyDto } from './dto/update-post-privacy.dto';
 import { PostsService } from './posts.service';
 
 @Controller('posts')
@@ -36,7 +39,7 @@ export class PostsController {
   @Get('nearby')
   @UseGuards(OptionalJwtAuthGuard)
   nearby(@Query() query: NearbyPostsDto, @CurrentUser() user?: SafeUser) {
-    return this.postsService.nearby(query.latitude, query.longitude, query.radiusKm, query.timeRange, user?.id);
+    return this.postsService.nearby(query.latitude, query.longitude, query.radiusKm, query.timeRange, query.sort, user?.id);
   }
 
   @Get('place/:placeId')
@@ -116,5 +119,21 @@ export class PostsController {
     @UploadedFile() file?: Express.Multer.File
   ) {
     return this.postsService.create(user.id, dto, file);
+  }
+
+  @Patch(':id/privacy')
+  @UseGuards(JwtAuthGuard)
+  updatePrivacy(
+    @CurrentUser() user: SafeUser,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdatePostPrivacyDto
+  ) {
+    return this.postsService.updatePrivacy(user.id, id, dto);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard)
+  delete(@CurrentUser() user: SafeUser, @Param('id', ParseUUIDPipe) id: string) {
+    return this.postsService.delete(user.id, id);
   }
 }

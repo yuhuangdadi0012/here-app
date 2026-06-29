@@ -42,6 +42,15 @@ async function main() {
   const placePosts = await request(`/posts/place/${school.id}?query=1016&sort=hot`, { headers });
   assert.ok(placePosts.items.length > 0, 'place keyword search should return seeded memories');
 
+  const timeline = await request(`/places/${school.id}/timeline?range=all`, { headers });
+  assert.ok(timeline.buckets.all > 0, 'place timeline should return bucket counts');
+  assert.ok(Array.isArray(timeline.latest), 'place timeline should return latest posts');
+
+  const collectionA = await request(`/places/${school.id}/collection`, { method: 'POST', headers });
+  assert.equal(typeof collectionA.collected, 'boolean');
+  const collectionB = await request(`/places/${school.id}/collection`, { method: 'POST', headers });
+  assert.notEqual(collectionA.collected, collectionB.collected, 'place collection should toggle');
+
   const nearby = await request('/posts/nearby?latitude=23.1258&longitude=113.2729&radiusKm=10&timeRange=all', { headers });
   assert.ok(nearby.items.every((item) => item.distanceMeters <= 10_000), 'nearby must respect radius');
 
@@ -61,10 +70,28 @@ async function main() {
   form.append('placeId', customA.id);
   form.append('description', 'Here smoke private memory');
   form.append('visibility', 'private');
+  form.append('contentType', 'daily');
+  form.append('locationVisibilityMode', 'fuzzy');
   form.append('shotAt', new Date().toISOString());
   form.append('media', new Blob([png1x1], { type: 'image/png' }), 'smoke.png');
   const created = await request('/posts', { method: 'POST', headers, body: form });
   assert.equal(created.visibility, 'private');
+  assert.equal(created.contentType, 'daily');
+  assert.equal(created.locationVisibilityMode, 'fuzzy');
+
+  const publicReview = await request(`/posts/${created.id}/privacy`, json('PATCH', token, {
+    visibility: 'public',
+    locationVisibilityMode: 'fuzzy'
+  }));
+  assert.equal(publicReview.status, 'pending_review', 'public privacy change should require review');
+  const privateAgain = await request(`/posts/${created.id}/privacy`, json('PATCH', token, {
+    visibility: 'private',
+    locationVisibilityMode: 'hidden'
+  }));
+  assert.equal(privateAgain.visibility, 'private');
+  assert.equal(privateAgain.locationVisibilityMode, 'hidden');
+  const deletedPost = await request(`/posts/${created.id}`, { method: 'DELETE', headers });
+  assert.equal(deletedPost.deleted, true);
 
   const likeA = await request(`/posts/${post.id}/like`, { method: 'POST', headers });
   const likeB = await request(`/posts/${post.id}/like`, { method: 'POST', headers });

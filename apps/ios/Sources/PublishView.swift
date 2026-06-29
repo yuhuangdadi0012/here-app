@@ -16,6 +16,8 @@ struct PublishView: View {
     @State private var mediaKind = MediaKind.photo
     @State private var caption = ""
     @State private var visibility = "private"
+    @State private var contentType = "daily"
+    @State private var locationVisibilityMode = "precise"
     @State private var shotAt = Date()
     @State private var placeQuery = ""
     @State private var places: [Place] = []
@@ -257,8 +259,38 @@ struct PublishView: View {
                     Label(selectedPlace?.name ?? (droppedCoordinate == nil ? "请先选择地图地点" : "地图选点"), systemImage: "mappin.and.ellipse")
                         .font(.subheadline.bold()).lineLimit(1)
                     Spacer()
+                    Picker("内容分类", selection: $contentType) {
+                        Text("旅行").tag("travel")
+                        Text("日常").tag("daily")
+                        Text("学校").tag("school")
+                        Text("公司").tag("company")
+                        Text("餐厅").tag("restaurant")
+                        Text("景点").tag("scenic")
+                        Text("活动").tag("activity")
+                        Text("其他").tag("other")
+                    }
+                    .pickerStyle(.menu)
+                }
+
+                HStack {
+                    Picker("位置显示", selection: $locationVisibilityMode) {
+                        Text("精准位置").tag("precise")
+                        Text("模糊位置").tag("fuzzy")
+                        Text("隐藏地图坐标").tag("hidden")
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Text("隐私提示：Here 不会默认公开你的实时精准位置；公开内容可选择模糊位置，敏感地点也会自动保护。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+
+                HStack {
+                    Label(visibilityLabel, systemImage: "eye")
+                        .font(.subheadline.bold())
+                    Spacer()
                     Picker("可见范围", selection: $visibility) {
                         Text("仅自己").tag("private")
+                        Text("好友").tag("friends")
                         Text("公开审核").tag("public")
                         Text("回答问题查看").tag("answer_required")
                         Text("指定谁可看").tag("selected_friends")
@@ -398,7 +430,9 @@ struct PublishView: View {
                 shotAt: shotAt,
                 accessQuestion: visibility == "answer_required" ? accessQuestion : nil,
                 accessAnswer: visibility == "answer_required" ? accessAnswer : nil,
-                selectedViewerIds: Array(selectedViewerIds)
+                selectedViewerIds: Array(selectedViewerIds),
+                contentType: contentType,
+                locationVisibilityMode: locationVisibilityMode
             )
             notice = Notice(
                 title: "已经留在这里",
@@ -423,6 +457,8 @@ struct PublishView: View {
         droppedCoordinate = nil
         isPanelExpanded = false
         visibility = "private"
+        contentType = "daily"
+        locationVisibilityMode = "precise"
         accessQuestion = ""
         accessAnswer = ""
         selectedViewerIds = []
@@ -438,6 +474,16 @@ struct PublishView: View {
     private enum MediaKind: String {
         case photo
         case video
+    }
+
+    private var visibilityLabel: String {
+        switch visibility {
+        case "public": "公开"
+        case "friends": "好友可见"
+        case "answer_required": "回答问题查看"
+        case "selected_friends": "指定谁可看"
+        default: "仅自己可见"
+        }
     }
 
     private func resolvedPlace(token: String) async throws -> Place {

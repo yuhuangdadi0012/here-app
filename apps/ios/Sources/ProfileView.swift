@@ -768,6 +768,7 @@ private struct SettingsView: View {
     @State private var preciseLocationWarning = true
     @State private var notice: String?
     @State private var showsDeleteConfirmation = false
+    @State private var showsBlockedUsers = false
 
     var body: some View {
         NavigationStack {
@@ -776,7 +777,7 @@ private struct SettingsView: View {
                     Toggle("发布默认仅自己可见", isOn: $privateByDefault)
                     Toggle("允许附近发现公开内容", isOn: $nearbyDiscovery)
                     Toggle("精确地址发布前提醒", isOn: $preciseLocationWarning)
-                    Button("黑名单与屏蔽") { notice = "当前测试环境暂无被屏蔽用户。" }
+                    Button("黑名单与屏蔽") { showsBlockedUsers = true }
                 }
                 Section("消息与提醒") {
                     Picker("谁可以给我发私信", selection: $messagePrivacy) {
@@ -814,6 +815,9 @@ private struct SettingsView: View {
             } message: {
                 Text("账号资料会匿名化，发布内容会下架。此操作不可撤销。")
             }
+            .sheet(isPresented: $showsBlockedUsers) {
+                BlockedUsersSheet().environmentObject(session)
+            }
         }
     }
 
@@ -849,6 +853,63 @@ private struct SettingsView: View {
             try await APIClient.shared.deleteAccount(token: token)
             dismiss()
             session.logout()
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+}
+
+private struct BlockedUsersSheet: View {
+    @EnvironmentObject private var session: AppSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var users: [SocialUser] = []
+    @State private var notice: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if users.isEmpty {
+                    ContentUnavailableView("黑名单为空", systemImage: "person.crop.circle.badge.checkmark", description: Text("拉黑后，对方内容和私信会从你的 Here 中隐藏。"))
+                } else {
+                    List(users) { user in
+                        HStack(spacing: 12) {
+                            AsyncImage(url: APIClient.mediaURL(for: user.avatarUrl)) { phase in
+                                if let image = phase.image { image.resizable().scaledToFill() }
+                                else { Circle().fill(.gray.opacity(0.24)).overlay { Text(String(user.nickname.prefix(1))) } }
+                            }
+                            .frame(width: 42, height: 42)
+                            .clipShape(Circle())
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(user.nickname).font(.subheadline.bold())
+                                Text(user.bio ?? user.city ?? "已屏蔽用户").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Button("解除") { Task { await unblock(user) } }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("黑名单")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task { await load() }
+            .alert("提示", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
+                Button("知道了") { notice = nil }
+            } message: { Text(notice ?? "") }
+        }
+    }
+
+    @MainActor private func load() async {
+        guard let token = session.accessToken else { return }
+        users = (try? await APIClient.shared.blockedUsers(token: token)) ?? []
+    }
+
+    @MainActor private func unblock(_ user: SocialUser) async {
+        guard let token = session.accessToken else { return }
+        do {
+            if try await APIClient.shared.toggleBlock(token: token, userId: user.id) == false {
+                users.removeAll { $0.id == user.id }
+            }
         } catch {
             notice = error.localizedDescription
         }

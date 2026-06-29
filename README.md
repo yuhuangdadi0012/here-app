@@ -61,6 +61,8 @@ Local QA accounts, conversations and the deterministic 34-region footprint datas
 
 Product intent, communication coverage and launch-blocking gaps are tracked in `docs/product-intent-audit.md`. Review it before each product iteration so Here stays centered on moments, memories and places.
 
+Launch readiness, competitor lessons and the required pre-release check are tracked in `docs/launch-readiness.md`.
+
 ## GitHub
 
 Private repository:

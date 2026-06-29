@@ -87,6 +87,8 @@ async function main() {
     reason: 'smoke test report'
   }));
   assert.ok(report.id);
+  const blockedUsers = await request('/safety/blocks', { headers });
+  assert.ok(Array.isArray(blockedUsers.items), 'blocked users should be readable from settings');
 
   const conversation = await request(`/messages/direct/${friendId}`, { method: 'POST', headers });
   const message = await request(`/messages/conversations/${conversation.id}`, json('POST', token, { text: 'Here smoke message' }));

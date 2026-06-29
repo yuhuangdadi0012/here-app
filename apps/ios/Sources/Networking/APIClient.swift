@@ -462,6 +462,10 @@ actor APIClient {
         return result.blocked
     }
 
+    func blockedUsers(token: String) async throws -> [SocialUser] {
+        try await authorizedRequest(path: "safety/blocks", token: token, as: SocialUserCollection.self).items
+    }
+
     func deleteAccount(token: String) async throws {
         _ = try await authorizedRequest(path: "users/me", token: token, method: "DELETE", as: DeletedResult.self)
     }

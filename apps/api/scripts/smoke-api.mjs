@@ -54,6 +54,13 @@ async function main() {
   const nearby = await request('/posts/nearby?latitude=23.1258&longitude=113.2729&radiusKm=10&timeRange=all', { headers });
   assert.ok(nearby.items.every((item) => item.distanceMeters <= 10_000), 'nearby must respect radius');
 
+  const mapClusters = await request('/posts/map-clusters?north=24&south=22&east=114&west=112&zoom=9&timeRange=all&sort=hot', { headers });
+  assert.ok(mapClusters.items.length > 0, 'map clusters should return viewport clusters');
+  assert.ok(mapClusters.items[0].gridId, 'cluster should include grid id');
+  assert.ok(mapClusters.items[0].count > 0, 'cluster should include count');
+  assert.ok(mapClusters.items[0].latitude && mapClusters.items[0].longitude, 'cluster should include center coordinate');
+  assert.ok(mapClusters.items[0].previewMedia || mapClusters.items[0].previewPost, 'cluster should include preview content');
+
   const customBody = {
     name: `Here smoke ${new Date().toISOString().slice(0, 10)}`,
     type: 'custom',

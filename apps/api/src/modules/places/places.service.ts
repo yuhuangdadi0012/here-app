@@ -199,7 +199,7 @@ export class PlacesService {
       ...dateWhere,
       AND: [visibleWhere]
     };
-    const [latest, hot, mine, publicHistory, buckets, collected] = await Promise.all([
+    const [latest, hot, mine, publicHistory, buckets, collected, publishedCount] = await Promise.all([
       this.prisma.post.findMany({
         where: baseWhere,
         orderBy: [{ shotAt: 'desc' }, { publishedAt: 'desc' }],
@@ -228,14 +228,16 @@ export class PlacesService {
       viewerId ? this.prisma.placeCollection.findUnique({
         where: { userId_placeId_type: { userId: viewerId, placeId: id, type: 'favorite' } },
         select: { id: true }
-      }) : Promise.resolve(null)
+      }) : Promise.resolve(null),
+      this.prisma.post.count({ where: { placeId: id, status: PostStatus.published } })
     ]);
 
     return {
       place: this.toPublicPlace(place),
       stats: {
-        postCount: place._count.posts,
-        collectionCount: place._count.collections
+        postCount: buckets.all,
+        collectionCount: place._count.collections,
+        hiddenCount: Math.max(0, publishedCount - buckets.all)
       },
       collected: Boolean(collected),
       buckets,

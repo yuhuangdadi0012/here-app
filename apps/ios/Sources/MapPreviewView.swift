@@ -5,6 +5,7 @@ import UIKit
 
 struct MapPreviewView: View {
     @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var events: AppEventCenter
     @StateObject private var locationManager = LocationManager()
     @State private var cameraPosition: MapCameraPosition = .region(
         MKCoordinateRegion(
@@ -13,6 +14,7 @@ struct MapPreviewView: View {
         )
     )
     @State private var posts: [PostSummary] = []
+    @State private var clusters: [MapClusterSummary] = []
     @State private var places: [Place] = []
     @State private var searchText = ""
     @State private var selectedPost: PostSummary?
@@ -27,6 +29,7 @@ struct MapPreviewView: View {
         center: CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737),
         span: MKCoordinateSpan(latitudeDelta: 8, longitudeDelta: 8)
     )
+    @State private var clusterLoadTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -34,6 +37,13 @@ struct MapPreviewView: View {
                 styledMap
                 VStack {
                     mapStatusCard
+                    Text(locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted ? "定位兜底模式" : "定位可用模式")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .accessibilityIdentifier(locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted ? "map.status.denied" : "map.status.allowed")
                     Spacer()
                 }
                 .padding(.top, 8)
@@ -59,6 +69,7 @@ struct MapPreviewView: View {
             .task {
                 locationManager.requestLocation()
                 await loadNearby(latitude: 31.2304, longitude: 121.4737)
+                await loadMapClusters()
 #if DEBUG
                 if let qaQuery = ProcessInfo.processInfo.environment["HERE_QA_PLACE_QUERY"],
                    let results = try? await APIClient.shared.searchPlaces(query: qaQuery),
@@ -80,11 +91,15 @@ struct MapPreviewView: View {
                 cameraPosition = .region(
                     MKCoordinateRegion(center: coordinate, span: .init(latitudeDelta: 0.18, longitudeDelta: 0.18))
                 )
-                Task { await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude) }
+                Task {
+                    await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude)
+                    await loadMapClusters()
+                }
             }
-            .onChange(of: radiusKm) { _, _ in Task { await reloadNearby() } }
-            .onChange(of: timeRange) { _, _ in Task { await reloadNearby() } }
-            .onChange(of: sort) { _, _ in Task { await reloadNearby() } }
+            .onChange(of: radiusKm) { _, _ in Task { await reloadNearby(); await loadMapClusters() } }
+            .onChange(of: timeRange) { _, _ in Task { await reloadNearby(); await loadMapClusters() } }
+            .onChange(of: sort) { _, _ in Task { await reloadNearby(); await loadMapClusters() } }
+            .onChange(of: events.contentRevision) { _, _ in Task { await reloadNearby(); await loadMapClusters() } }
             .fullScreenCover(item: $selectedPost) { post in
                 PostDetailView(post: post).environmentObject(session)
             }
@@ -106,16 +121,16 @@ struct MapPreviewView: View {
     private var contentMap: some View {
         Map(position: $cameraPosition) {
             UserAnnotation()
-            ForEach(mapClusters) { cluster in
+            ForEach(clusters) { cluster in
                 Annotation(cluster.title, coordinate: cluster.coordinate, anchor: .bottom) {
                     Button {
-                        if let post = cluster.posts.first, cluster.posts.count == 1 {
+                        if let post = cluster.previewPost, cluster.count == 1 {
                             selectedPost = post
                         } else {
                             focus(on: cluster)
                         }
                     } label: {
-                        if let post = cluster.posts.first, cluster.posts.count == 1 {
+                        if let post = cluster.previewPost, cluster.count == 1 {
                             postMarker(post)
                         } else {
                             clusterMarker(cluster)
@@ -146,6 +161,7 @@ struct MapPreviewView: View {
         .ignoresSafeArea(edges: .bottom)
         .onMapCameraChange(frequency: .onEnd) { context in
             visibleRegion = context.region
+            scheduleClusterLoad()
         }
     }
 
@@ -177,6 +193,8 @@ struct MapPreviewView: View {
         .padding(12)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(locationManager.locationName) \(locationStatusText)")
     }
 
     private var locationStatusText: String {
@@ -270,6 +288,7 @@ struct MapPreviewView: View {
         .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .padding(12)
+        .accessibilityIdentifier("map.nearby.panel")
     }
 
     @MainActor
@@ -290,6 +309,34 @@ struct MapPreviewView: View {
             fitPosts()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadMapClusters() async {
+        do {
+            clusters = try await APIClient.shared.mapClusters(
+                north: visibleRegion.center.latitude + visibleRegion.span.latitudeDelta / 2,
+                south: visibleRegion.center.latitude - visibleRegion.span.latitudeDelta / 2,
+                east: visibleRegion.center.longitude + visibleRegion.span.longitudeDelta / 2,
+                west: visibleRegion.center.longitude - visibleRegion.span.longitudeDelta / 2,
+                zoom: estimatedZoom,
+                timeRange: timeRange,
+                sort: sort,
+                token: session.accessToken
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func scheduleClusterLoad() {
+        clusterLoadTask?.cancel()
+        clusterLoadTask = Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            await loadMapClusters()
         }
     }
 
@@ -353,7 +400,7 @@ struct MapPreviewView: View {
         cameraPosition = .region(.init(center: .init(latitude: lat, longitude: lon), span: .init(latitudeDelta: 0.08, longitudeDelta: 0.08)))
     }
 
-    private var mapClusters: [MapPostCluster] {
+    private var localMapClusters: [MapPostCluster] {
         let longitudeCell = max(0.002, visibleRegion.span.longitudeDelta / 7)
         let latitudeCell = max(0.002, visibleRegion.span.latitudeDelta / 10)
         let grouped = Dictionary(grouping: posts.compactMap { post -> PostSummary? in
@@ -367,7 +414,7 @@ struct MapPreviewView: View {
         return grouped.map { key, posts in MapPostCluster(id: key, posts: posts) }
     }
 
-    private func focus(on cluster: MapPostCluster) {
+    private func focus(on cluster: MapClusterSummary) {
         cameraPosition = .region(.init(
             center: cluster.coordinate,
             span: .init(
@@ -375,6 +422,10 @@ struct MapPreviewView: View {
                 longitudeDelta: max(0.02, visibleRegion.span.longitudeDelta / 2.6)
             )
         ))
+    }
+
+    private var estimatedZoom: Double {
+        max(1, min(20, log2(360 / max(0.001, visibleRegion.span.longitudeDelta))))
     }
 
     private func postMarker(_ post: PostSummary) -> some View {
@@ -393,11 +444,11 @@ struct MapPreviewView: View {
         .shadow(radius: 5, y: 3)
     }
 
-    private func clusterMarker(_ cluster: MapPostCluster) -> some View {
+    private func clusterMarker(_ cluster: MapClusterSummary) -> some View {
         VStack(spacing: 3) {
             ZStack {
                 Circle().fill(.teal.gradient)
-                Text("\(cluster.posts.count)")
+                Text("\(cluster.count)")
                     .font(.headline.bold())
                     .foregroundStyle(.white)
             }
@@ -411,6 +462,16 @@ struct MapPreviewView: View {
                 .background(.ultraThinMaterial, in: Capsule())
         }
         .shadow(radius: 5, y: 3)
+    }
+}
+
+private extension MapClusterSummary {
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude.value, longitude: longitude.value)
+    }
+
+    var title: String {
+        dominantPlace?.name ?? "\(count) 个内容"
     }
 }
 

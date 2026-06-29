@@ -20,6 +20,7 @@ import { SafeUser } from '../users/users.service';
 import { CreatePostDto } from './dto/create-post.dto';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { FeedEventDto } from './dto/feed-event.dto';
+import { MapClustersDto } from './dto/map-clusters.dto';
 import { NearbyPostsDto } from './dto/nearby-posts.dto';
 import { PlacePostsDto } from './dto/place-posts.dto';
 import { UnlockPostDto } from './dto/unlock-post.dto';
@@ -40,6 +41,12 @@ export class PostsController {
   @UseGuards(OptionalJwtAuthGuard)
   nearby(@Query() query: NearbyPostsDto, @CurrentUser() user?: SafeUser) {
     return this.postsService.nearby(query.latitude, query.longitude, query.radiusKm, query.timeRange, query.sort, user?.id);
+  }
+
+  @Get('map-clusters')
+  @UseGuards(OptionalJwtAuthGuard)
+  mapClusters(@Query() query: MapClustersDto, @CurrentUser() user?: SafeUser) {
+    return this.postsService.mapClusters(query, user?.id);
   }
 
   @Get('place/:placeId')

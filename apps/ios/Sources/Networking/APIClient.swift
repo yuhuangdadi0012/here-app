@@ -212,6 +212,7 @@ struct PlaceTimeline: Decodable {
 struct PlaceTimelineStats: Decodable {
     let postCount: Int
     let collectionCount: Int
+    let hiddenCount: Int?
 }
 
 struct PlaceTimelineBuckets: Decodable {
@@ -231,6 +232,22 @@ struct PlaceTimelineYear: Decodable, Identifiable {
 
 struct PlaceCollectionResult: Decodable { let collected: Bool }
 struct DeletedPostResult: Decodable { let deleted: Bool }
+
+struct MapClusterCollection: Decodable {
+    let items: [MapClusterSummary]
+}
+
+struct MapClusterSummary: Decodable, Identifiable {
+    let gridId: String
+    let latitude: FlexibleDouble
+    let longitude: FlexibleDouble
+    let count: Int
+    let dominantPlace: PostPlace?
+    let previewMedia: PostMedia?
+    let previewPost: PostSummary?
+
+    var id: String { gridId }
+}
 
 struct FlexibleDouble: Codable, Hashable {
     let value: Double
@@ -254,11 +271,15 @@ actor APIClient {
     static let shared = APIClient()
 
     nonisolated static let baseURL: URL = {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-HereMockNetworkFailure") {
+            return URL(string: "http://127.0.0.1:9/api")!
+        }
+        #endif
         let configuredURL = Bundle.main.object(forInfoDictionaryKey: "HereAPIBaseURL") as? String
         return URL(string: configuredURL ?? "http://127.0.0.1:3001/api")!
     }()
     private let baseURL = APIClient.baseURL
-    private let decoder = JSONDecoder()
 
     func register(email: String, nickname: String, password: String) async throws -> AuthResponse {
         try await authRequest(
@@ -347,6 +368,31 @@ actor APIClient {
         var request = URLRequest(url: components.url!)
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         return try await self.request(request, as: PostCollection.self).items
+    }
+
+    func mapClusters(
+        north: Double,
+        south: Double,
+        east: Double,
+        west: Double,
+        zoom: Double,
+        timeRange: String = "all",
+        sort: String = "hot",
+        token: String? = nil
+    ) async throws -> [MapClusterSummary] {
+        var components = URLComponents(url: baseURL.appendingPathComponent("posts/map-clusters"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "north", value: String(north)),
+            URLQueryItem(name: "south", value: String(south)),
+            URLQueryItem(name: "east", value: String(east)),
+            URLQueryItem(name: "west", value: String(west)),
+            URLQueryItem(name: "zoom", value: String(zoom)),
+            URLQueryItem(name: "timeRange", value: timeRange),
+            URLQueryItem(name: "sort", value: sort)
+        ]
+        var request = URLRequest(url: components.url!)
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        return try await self.request(request, as: MapClusterCollection.self).items
     }
 
     func followingFeed(token: String) async throws -> [PostSummary] {
@@ -602,7 +648,8 @@ actor APIClient {
         accessAnswer: String? = nil,
         selectedViewerIds: [UUID] = [],
         contentType: String = "daily",
-        locationVisibilityMode: String = "precise"
+        locationVisibilityMode: String = "precise",
+        onProgress: (@MainActor (Double) -> Void)? = nil
     ) async throws -> PostSummary {
         let boundary = "HereBoundary-\(UUID().uuidString)"
         var body = Data()
@@ -629,8 +676,7 @@ actor APIClient {
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-        request.httpBody = body
-        return try await self.request(request, as: PostSummary.self)
+        return try await upload(request, body: body, as: PostSummary.self, onProgress: onProgress)
     }
 
     func updatePostPrivacy(
@@ -726,25 +772,129 @@ actor APIClient {
     private func request<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
         var request = request
         request.cachePolicy = .reloadIgnoringLocalCacheData
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-HereMockAPI"), let data = mockData(for: request) {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return try decode(data: data, response: response, as: type)
+        }
+        #endif
         let (data, response) = try await URLSession.shared.data(for: request)
+        return try decode(data: data, response: response, as: type)
+    }
+
+    private func upload<T: Decodable>(
+        _ request: URLRequest,
+        body: Data,
+        as type: T.Type,
+        onProgress: (@MainActor (Double) -> Void)?
+    ) async throws -> T {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-HereMockAPI"), let data = mockData(for: request) {
+            await MainActor.run { onProgress?(0.35) }
+            try? await Task.sleep(for: .milliseconds(120))
+            await MainActor.run { onProgress?(0.82) }
+            try? await Task.sleep(for: .milliseconds(120))
+            await MainActor.run { onProgress?(1) }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return try decode(data: data, response: response, as: type)
+        }
+        #endif
+        var request = request
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let payload = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<APIHTTPPayload, Error>) in
+            let task = URLSession.shared.uploadTask(with: request, from: body) { data, response, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                guard let data, let response = response as? HTTPURLResponse else {
+                    continuation.resume(throwing: APIError.invalidResponse)
+                    return
+                }
+                continuation.resume(returning: APIHTTPPayload(data: data, statusCode: response.statusCode))
+            }
+            if let onProgress {
+                Task {
+                    while task.state == .suspended || task.state == .running {
+                        let completed = task.progress.fractionCompleted
+                        await MainActor.run { onProgress(max(0.02, min(0.96, completed))) }
+                        try? await Task.sleep(for: .milliseconds(180))
+                    }
+                }
+            }
+            task.resume()
+        }
+        return try decode(data: payload.data, statusCode: payload.statusCode, as: type)
+    }
+
+    private nonisolated func decode<T: Decodable>(data: Data, response: URLResponse, as type: T.Type) throws -> T {
         guard let response = response as? HTTPURLResponse else {
             throw APIError.invalidResponse
         }
+        return try decode(data: data, statusCode: response.statusCode, as: type)
+    }
 
-        guard (200..<300).contains(response.statusCode) else {
-            let message = (try? decoder.decode(ServerError.self, from: data).displayMessage)
+    private nonisolated func decode<T: Decodable>(data: Data, statusCode: Int, as type: T.Type) throws -> T {
+        guard (200..<300).contains(statusCode) else {
+            let message = (try? JSONDecoder().decode(ServerError.self, from: data).displayMessage)
                 ?? "服务暂时不可用。"
-            if response.statusCode == 401 {
+            if statusCode == 401 {
                 throw APIError.unauthorized(message)
             }
             throw APIError.server(message)
         }
 
-        return try decoder.decode(type, from: data)
+        return try JSONDecoder().decode(type, from: data)
     }
+
+#if DEBUG
+    private nonisolated func mockData(for request: URLRequest) -> Data? {
+        guard let url = request.url else { return nil }
+        let path = url.path
+        let method = request.httpMethod ?? "GET"
+        let place = """
+        {"id":"11111111-1111-1111-1111-111111111111","name":"广州市第十三中学（文德校区）","type":"school","province":"广东省","city":"广州市","district":"越秀区","address":"文德路","latitude":23.125,"longitude":113.270,"distanceMeters":120}
+        """
+        let media = """
+        {"id":"44444444-4444-4444-4444-444444444444","mediaType":"image","originalUrl":null,"thumbnailUrl":null,"hlsUrl":null,"status":"ready"}
+        """
+        let post = """
+        {"id":"22222222-2222-2222-2222-222222222222","title":null,"description":"初二1016班的此刻记忆","status":"published","visibility":"public","contentType":"school","locationVisibilityMode":"fuzzy","shotAt":"2026-06-29T10:00:00.000Z","publishedAt":"2026-06-29T10:05:00.000Z","createdAt":"2026-06-29T10:05:00.000Z","likeCount":128,"commentCount":16,"shareCount":9,"latitude":23.125,"longitude":113.270,"distanceMeters":120,"user":{"id":"33333333-3333-3333-3333-333333333333","nickname":"Here 测试员","avatarUrl":null},"place":{"id":"11111111-1111-1111-1111-111111111111","name":"广州市第十三中学（文德校区）","province":"广东省","city":"广州市","district":"越秀区"},"mediaAssets":[\(media)],"locked":false,"accessQuestion":null,"liked":false}
+        """
+        if path.hasSuffix("/posts") && method == "POST" { return Data(post.utf8) }
+        if path.contains("/posts/") && path.hasSuffix("/privacy") { return Data(post.utf8) }
+        if path.contains("/posts/") && method == "DELETE" { return Data(#"{"deleted":true}"#.utf8) }
+        if path.hasSuffix("/posts/feed") || path.hasSuffix("/posts/nearby") || path.hasSuffix("/posts/following") || path.hasSuffix("/posts/mine") {
+            return Data("{\"items\":[\(post)]}".utf8)
+        }
+        if path.hasSuffix("/posts/map-clusters") {
+            let cluster = """
+            {"gridId":"z8:1:1","latitude":23.125,"longitude":113.270,"count":3,"dominantPlace":{"id":"11111111-1111-1111-1111-111111111111","name":"广州市第十三中学（文德校区）","province":"广东省","city":"广州市","district":"越秀区"},"previewMedia":\(media),"previewPost":\(post)}
+            """
+            return Data("{\"items\":[\(cluster)]}".utf8)
+        }
+        if path.hasSuffix("/places/search") || path.hasSuffix("/places/nearby") {
+            return Data("{\"items\":[\(place)]}".utf8)
+        }
+        if path.contains("/posts/place/") {
+            return Data("{\"place\":\(place),\"items\":[\(post)]}".utf8)
+        }
+        if path.contains("/places/") && path.hasSuffix("/timeline") {
+            let timeline = """
+            {"place":\(place),"stats":{"postCount":1,"collectionCount":2,"hiddenCount":1},"collected":false,"buckets":{"today":1,"week":1,"month":1,"year":1,"all":1,"years":[{"year":2026,"count":1}]},"latest":[\(post)],"hot":[\(post)],"mine":[\(post)],"publicHistory":[\(post)]}
+            """
+            return Data(timeline.utf8)
+        }
+        if path.contains("/places/") && path.hasSuffix("/collection") { return Data(#"{"collected":true}"#.utf8) }
+        if path.hasSuffix("/users/me/stats") { return Data(#"{"followers":9,"following":9,"mutuals":8,"likes":2337,"posts":35}"#.utf8) }
+        if path.hasSuffix("/users/me/following") { return Data(#"{"items":[]}"#.utf8) }
+        return nil
+    }
+#endif
 }
 
 private struct EventReference: Decodable { let id: UUID }
+private struct APIHTTPPayload: Sendable { let data: Data; let statusCode: Int }
 private struct ReportReference: Decodable { let id: UUID }
 private struct BlockResult: Decodable { let blocked: Bool }
 private struct DeletedResult: Decodable { let deleted: Bool }

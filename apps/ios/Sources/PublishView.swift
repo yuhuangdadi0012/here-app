@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct PublishView: View {
     @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var events: AppEventCenter
     @StateObject private var locationManager = LocationManager()
     @State private var cameraPosition: MapCameraPosition = .region(
         MKCoordinateRegion(center: .init(latitude: 31.2304, longitude: 121.4737), span: .init(latitudeDelta: 0.12, longitudeDelta: 0.12))
@@ -26,6 +27,10 @@ struct PublishView: View {
     @State private var isPanelExpanded = false
     @State private var isSearching = false
     @State private var isPublishing = false
+    @State private var uploadProgress = 0.0
+    @State private var uploadPhase = "准备上传"
+    @State private var lastUploadError: String?
+    @State private var publishedPost: PostSummary?
     @State private var notice: Notice?
     @State private var accessQuestion = ""
     @State private var accessAnswer = ""
@@ -59,7 +64,6 @@ struct PublishView: View {
                         }
                     }
                     .mapStyle(.standard(elevation: .realistic))
-                    .ignoresSafeArea(edges: .bottom)
                     .onTapGesture { point in
                         if let coordinate = proxy.convert(point, from: .local) {
                             droppedCoordinate = coordinate
@@ -86,6 +90,13 @@ struct PublishView: View {
             .navigationTitle("留下这一刻")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        events.requestTab("map")
+                    } label: {
+                        Label("回到地图", systemImage: "map")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { locationManager.requestLocation() } label: { Image(systemName: "location.fill") }
                 }
@@ -96,6 +107,7 @@ struct PublishView: View {
                 locationManager.requestLocation()
                 if let token = session.accessToken { friends = (try? await APIClient.shared.socialUsers(token: token, kind: "following")) ?? [] }
             }
+            .onChange(of: draftFingerprint) { _, _ in updateDraftState() }
             .onChange(of: locationManager.location) { _, location in
                 guard let coordinate = location?.coordinate else { return }
                 if let selectedCoordinate {
@@ -107,6 +119,9 @@ struct PublishView: View {
             }
             .alert(item: $notice) { notice in
                 Alert(title: Text(notice.title), message: Text(notice.message), dismissButton: .default(Text("知道了")))
+            }
+            .fullScreenCover(item: $publishedPost) { post in
+                PostDetailView(post: post).environmentObject(session)
             }
         }
     }
@@ -247,7 +262,7 @@ struct PublishView: View {
                     .buttonStyle(.plain)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        TextField("这一刻发生了什么？", text: $caption, axis: .vertical)
+                        TextField("这一刻发生了什么？", text: draftCaptionBinding, axis: .vertical)
                             .lineLimit(2...4)
                             .textFieldStyle(.roundedBorder)
                         DatePicker("拍摄时间", selection: $shotAt, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
@@ -259,6 +274,9 @@ struct PublishView: View {
                     Label(selectedPlace?.name ?? (droppedCoordinate == nil ? "请先选择地图地点" : "地图选点"), systemImage: "mappin.and.ellipse")
                         .font(.subheadline.bold()).lineLimit(1)
                     Spacer()
+                    Text("内容分类")
+                        .font(.caption.bold())
+                        .accessibilityIdentifier("publish.contentType.label")
                     Picker("内容分类", selection: $contentType) {
                         Text("旅行").tag("travel")
                         Text("日常").tag("daily")
@@ -270,6 +288,7 @@ struct PublishView: View {
                         Text("其他").tag("other")
                     }
                     .pickerStyle(.menu)
+                    .accessibilityIdentifier("publish.contentType.picker")
                 }
 
                 HStack {
@@ -288,6 +307,9 @@ struct PublishView: View {
                     Label(visibilityLabel, systemImage: "eye")
                         .font(.subheadline.bold())
                     Spacer()
+                    Text("可见范围")
+                        .font(.caption.bold())
+                        .accessibilityIdentifier("publish.visibility.label")
                     Picker("可见范围", selection: $visibility) {
                         Text("仅自己").tag("private")
                         Text("好友").tag("friends")
@@ -296,6 +318,7 @@ struct PublishView: View {
                         Text("指定谁可看").tag("selected_friends")
                     }
                     .pickerStyle(.menu)
+                    .accessibilityIdentifier("publish.visibility.picker")
                 }
 
                 if visibility == "answer_required" {
@@ -313,6 +336,8 @@ struct PublishView: View {
                     }
                 }
 
+                uploadStatus
+
                 Button { Task { await publish() } } label: {
                     Group {
                         if isPublishing { ProgressView().tint(.white) }
@@ -323,11 +348,21 @@ struct PublishView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.teal)
                 .disabled(mediaData == nil || (selectedPlace == nil && droppedCoordinate == nil) || caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isPublishing || (visibility == "answer_required" && (accessQuestion.isEmpty || accessAnswer.isEmpty)) || (visibility == "selected_friends" && selectedViewerIds.isEmpty))
+
+                if lastUploadError != nil {
+                    Button { Task { await publish() } } label: {
+                        Label("重试上传，保留当前内容", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isPublishing)
+                }
             }
             .padding(15)
         }
         .frame(maxHeight: 330)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .accessibilityIdentifier("publish.panel")
         .gesture(
             DragGesture(minimumDistance: 16).onEnded { value in
                 if value.translation.height > 42 {
@@ -335,7 +370,7 @@ struct PublishView: View {
                 }
             }
         )
-        .padding(.bottom, 24)
+        .padding(.bottom, 92)
     }
 
     private func choose(_ place: Place) {
@@ -383,6 +418,7 @@ struct PublishView: View {
     private func loadMedia() async {
         guard let selectedMedia,
               let originalData = try? await selectedMedia.loadTransferable(type: Data.self) else { return }
+        lastUploadError = nil
         let isVideo = selectedMedia.supportedContentTypes.contains { $0.conforms(to: .movie) }
         if isVideo {
             guard originalData.count <= 100 * 1024 * 1024 else {
@@ -392,10 +428,13 @@ struct PublishView: View {
             }
             mediaKind = .video
             mediaData = originalData
+            uploadPhase = "视频已选择，发布后会进入转码处理"
         } else if let image = UIImage(data: originalData) {
             mediaKind = .photo
             mediaData = image.hereUploadData()
+            uploadPhase = "照片已压缩，准备上传"
         }
+        updateDraftState()
     }
 
     private func searchPlaces() async {
@@ -415,9 +454,13 @@ struct PublishView: View {
     private func publish() async {
         guard let token = session.accessToken, let mediaData else { return }
         isPublishing = true
+        lastUploadError = nil
+        uploadProgress = 0.03
+        uploadPhase = "正在确认地点"
         defer { isPublishing = false }
         do {
             let place = try await resolvedPlace(token: token)
+            uploadPhase = mediaKind == .video ? "正在上传视频，完成后会自动处理封面" : "正在上传照片"
             let post = try await APIClient.shared.createPost(
                 token: token,
                 mediaData: mediaData,
@@ -432,8 +475,19 @@ struct PublishView: View {
                 accessAnswer: visibility == "answer_required" ? accessAnswer : nil,
                 selectedViewerIds: Array(selectedViewerIds),
                 contentType: contentType,
-                locationVisibilityMode: locationVisibilityMode
+                locationVisibilityMode: locationVisibilityMode,
+                onProgress: { progress in
+                    uploadProgress = progress
+                    if progress > 0.92 {
+                        uploadPhase = mediaKind == .video ? "上传完成，正在提交视频处理任务" : "上传完成，正在保存到地点"
+                    }
+                }
             )
+            uploadProgress = 1
+            uploadPhase = post.mediaAssets.first?.status == "processing" || mediaKind == .video ? "视频已进入后台处理" : "发布完成"
+            events.notifyContentChanged()
+            events.clearPublishDraft()
+            publishedPost = post
             notice = Notice(
                 title: "已经留在这里",
                 message: post.status == "pending_review"
@@ -442,6 +496,8 @@ struct PublishView: View {
             )
             resetForm()
         } catch {
+            uploadPhase = "上传失败"
+            lastUploadError = error.localizedDescription
             notice = Notice(title: "发布没有完成", message: error.localizedDescription)
         }
     }
@@ -463,6 +519,10 @@ struct PublishView: View {
         accessAnswer = ""
         selectedViewerIds = []
         shotAt = Date()
+        uploadProgress = 0
+        uploadPhase = "准备上传"
+        lastUploadError = nil
+        events.clearPublishDraft()
     }
 
     private struct Notice: Identifiable {
@@ -474,6 +534,72 @@ struct PublishView: View {
     private enum MediaKind: String {
         case photo
         case video
+    }
+
+    private var uploadStatus: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if isPublishing {
+                ProgressView(value: uploadProgress)
+                    .tint(.teal)
+                HStack {
+                    Text(uploadPhase)
+                    Spacer()
+                    Text("\(Int(uploadProgress * 100))%")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            } else if let lastUploadError {
+                Label(lastUploadError, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else if mediaKind == .video, mediaData != nil {
+                Label("视频发布后会显示上传进度，并进入后台 processing 状态生成封面。", systemImage: "video.badge.ellipsis")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var draftFingerprint: String {
+        [
+            mediaData == nil ? "no-media" : "\(mediaKind.rawValue)-\(mediaData?.count ?? 0)",
+            caption,
+            selectedPlace?.id.uuidString ?? "",
+            droppedCoordinate.map { "\($0.latitude),\($0.longitude)" } ?? "",
+            visibility,
+            contentType,
+            locationVisibilityMode,
+            accessQuestion,
+            accessAnswer,
+            selectedViewerIds.map(\.uuidString).sorted().joined(separator: ",")
+        ].joined(separator: "|")
+    }
+
+    private var hasUnsavedDraft: Bool {
+        mediaData != nil
+            || !caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || selectedPlace != nil
+            || droppedCoordinate != nil
+            || visibility != "private"
+            || contentType != "daily"
+            || locationVisibilityMode != "precise"
+            || !accessQuestion.isEmpty
+            || !accessAnswer.isEmpty
+            || !selectedViewerIds.isEmpty
+    }
+
+    private func updateDraftState() {
+        events.hasUnsavedPublishDraft = hasUnsavedDraft && !isPublishing
+    }
+
+    private var draftCaptionBinding: Binding<String> {
+        Binding(
+            get: { caption },
+            set: { newValue in
+                caption = newValue
+                updateDraftState()
+            }
+        )
     }
 
     private var visibilityLabel: String {

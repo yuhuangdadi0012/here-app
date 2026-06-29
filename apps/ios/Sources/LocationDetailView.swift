@@ -28,12 +28,14 @@ struct LocationSelection: Identifiable {
 struct LocationDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var events: AppEventCenter
     let location: LocationSelection
     @State private var posts: [PostSummary]
     @State private var selectedPost: PostSummary?
     @State private var position: MapCameraPosition
     @State private var query = ""
     @State private var sort = "newest"
+    @State private var contentSection = "all"
     @State private var layout = Layout.grid
     @State private var usesDateFilter = false
     @State private var fromDate = Calendar.current.date(byAdding: .year, value: -1, to: Date()) ?? Date()
@@ -70,6 +72,7 @@ struct LocationDetailView: View {
             .navigationBarTitleDisplayMode(.inline)
             .task(id: query + sort + String(usesDateFilter) + fromDate.description + toDate.description) { await load() }
             .task(id: timelineRange + String(selectedYear ?? 0)) { await loadTimeline() }
+            .onChange(of: events.contentRevision) { _, _ in Task { await load(); await loadTimeline() } }
             .fullScreenCover(item: $selectedPost) { PostDetailView(post: $0).environmentObject(session) }
             .sheet(item: $lockedPost) { post in unlockSheet(post) }
             .sheet(item: $commentsPost) { CommentsSheet(post: $0).environmentObject(session) }
@@ -95,8 +98,8 @@ struct LocationDetailView: View {
 
     @ViewBuilder
     private var postContent: some View {
-        if posts.isEmpty {
-            ContentUnavailableView("没有符合条件的回忆", systemImage: "photo.on.rectangle.angled")
+        if displayedPosts.isEmpty {
+            locationEmptyState
         } else if layout == .grid {
             gridContent
         } else {
@@ -104,10 +107,44 @@ struct LocationDetailView: View {
         }
     }
 
+    private var locationEmptyState: some View {
+        ContentUnavailableView {
+            Label(emptyTitle, systemImage: emptyIcon)
+        } description: {
+            Text(emptyDescription)
+        } actions: {
+            if contentSection != "all" || !query.isEmpty || usesDateFilter {
+                Button("查看全部内容") {
+                    contentSection = "all"
+                    query = ""
+                    usesDateFilter = false
+                    sort = "newest"
+                }
+            }
+        }
+    }
+
+    private var emptyTitle: String {
+        if contentSection == "mine" { return "当前地点还没有我的记忆" }
+        if !query.isEmpty || usesDateFilter { return "当前筛选条件暂无内容" }
+        return "当前地点暂无公开内容"
+    }
+
+    private var emptyDescription: String {
+        if contentSection == "mine" { return "你可以发布第一条照片、视频或文字故事，把此刻留在这里。" }
+        if !query.isEmpty || usesDateFilter { return "换个关键词、时间范围或内容分区再试试。" }
+        return "成为第一个把这段地点记忆留在 Here 的人。"
+    }
+
+    private var emptyIcon: String {
+        contentSection == "mine" ? "person.crop.circle.badge.plus" : "photo.badge.plus"
+    }
+
     private var detailControls: some View {
         VStack(spacing: 10) {
             detailHeader
             if let timeline { timelineSummary(timeline) }
+            contentSectionBar
             searchBar
             sortBar
             timelineFilters
@@ -140,6 +177,39 @@ struct LocationDetailView: View {
             Toggle("日期", isOn: $usesDateFilter).labelsHidden()
             Image(systemName: "calendar").foregroundStyle(.secondary)
         }
+    }
+
+    private var contentSectionBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                contentChip("全部", value: "all", icon: "square.grid.2x2")
+                contentChip("照片", value: "photo", icon: "photo")
+                contentChip("视频", value: "video", icon: "play.rectangle")
+                contentChip("故事", value: "story", icon: "text.bubble")
+                contentChip("我的记忆", value: "mine", icon: "person.crop.circle")
+                contentChip("热门", value: "hot", icon: "flame.fill")
+                contentChip("最新", value: "latest", icon: "sparkles")
+                contentChip("历史", value: "history", icon: "clock.arrow.circlepath")
+            }
+            .font(.caption.bold())
+        }
+        .accessibilityIdentifier("location.content.sections")
+    }
+
+    private func contentChip(_ title: String, value: String, icon: String) -> some View {
+        Button {
+            contentSection = value
+            if value == "hot" { sort = "hot" }
+            if value == "latest" { sort = "newest" }
+            if value == "history" { sort = "history" }
+            if value == "mine" { sort = "mine" }
+        } label: {
+            Label(title, systemImage: icon)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(contentSection == value ? Color.teal.opacity(0.26) : Color(.secondarySystemBackground), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var dateFilterBar: some View {
@@ -184,7 +254,7 @@ struct LocationDetailView: View {
     private var gridContent: some View {
         ScrollView {
             LazyVGrid(columns: [.init(.flexible(), spacing: 3), .init(.flexible())], spacing: 3) {
-                ForEach(posts) { post in
+                ForEach(displayedPosts) { post in
                     Button { open(post) } label: {
                         ZStack(alignment: .bottomLeading) {
                             AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
@@ -209,7 +279,7 @@ struct LocationDetailView: View {
     private var feedContent: some View {
         ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
-                ForEach(posts) { post in
+                ForEach(displayedPosts) { post in
                     if post.locked == true {
                         Button { lockedPost = post } label: {
                             VStack(spacing: 14) { Image(systemName: "lock.fill").font(.largeTitle); Text(post.title ?? "受保护的回忆"); Text("回答发布者的问题后查看").font(.caption) }
@@ -250,6 +320,16 @@ struct LocationDetailView: View {
         }
         .padding(11)
         .background(Color.teal.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .accessibilityIdentifier("location.timeline.summary")
+        .overlay(alignment: .bottomLeading) {
+            if let hiddenCount = timeline.stats.hiddenCount, hiddenCount > 0 {
+                Label("有 \(hiddenCount) 段记忆因隐私设置未展示", systemImage: "lock.fill")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+            }
+        }
     }
 
     private func timelineMetric(_ label: String, _ value: Int) -> some View {
@@ -346,4 +426,31 @@ struct LocationDetailView: View {
     }
 
     private enum Layout { case grid, feed }
+
+    private var displayedPosts: [PostSummary] {
+        let filtered = posts.filter { post in
+            switch contentSection {
+            case "photo":
+                return post.mediaAssets.contains { $0.mediaType == "image" }
+            case "video":
+                return post.mediaAssets.contains { $0.mediaType == "video" }
+            case "story":
+                return !(post.description ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case "mine":
+                return post.user.id == session.user?.id
+            default:
+                return true
+            }
+        }
+        if contentSection == "hot" {
+            return filtered.sorted { ($0.likeCount + $0.commentCount * 2 + $0.shareCount * 3) > ($1.likeCount + $1.commentCount * 2 + $1.shareCount * 3) }
+        }
+        if contentSection == "latest" {
+            return filtered.sorted { ($0.shotAt ?? $0.publishedAt ?? $0.createdAt) > ($1.shotAt ?? $1.publishedAt ?? $1.createdAt) }
+        }
+        if contentSection == "history" {
+            return filtered.sorted { ($0.shotAt ?? $0.publishedAt ?? $0.createdAt) < ($1.shotAt ?? $1.publishedAt ?? $1.createdAt) }
+        }
+        return filtered
+    }
 }

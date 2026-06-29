@@ -6,6 +6,7 @@ import UIKit
 
 struct ProfileView: View {
     @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var events: AppEventCenter
     @StateObject private var locationManager = LocationManager()
     @State private var posts: [PostSummary] = []
     @State private var stats = ProfileStats.empty
@@ -60,6 +61,7 @@ struct ProfileView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             .task(id: session.accessToken) { await loadProfile() }
+            .onChange(of: events.contentRevision) { _, _ in Task { await loadProfile() } }
             .onAppear {
                 if !posts.isEmpty {
                     fitAllMemories()

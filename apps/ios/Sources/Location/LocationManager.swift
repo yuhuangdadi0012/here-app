@@ -10,15 +10,35 @@ final class LocationManager: NSObject, ObservableObject, @preconcurrency CLLocat
 
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
+    private let arguments = ProcessInfo.processInfo.arguments
 
     override init() {
-        authorizationStatus = manager.authorizationStatus
+        if arguments.contains("-HereMockLocationDenied") {
+            authorizationStatus = .denied
+        } else if arguments.contains("-HereMockLocationAllowed") {
+            authorizationStatus = .authorizedWhenInUse
+        } else {
+            authorizationStatus = manager.authorizationStatus
+        }
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
     }
 
     func requestLocation() {
+        if arguments.contains("-HereMockLocationDenied") {
+            location = nil
+            locationName = "手动浏览模式"
+            locationErrorMessage = "定位权限未开启。你可以手动搜索地点继续浏览，发布时也可以选择模糊位置保护隐私。"
+            return
+        }
+        if arguments.contains("-HereMockLocationAllowed") {
+            let mocked = CLLocation(latitude: 31.2304, longitude: 121.4737)
+            location = mocked
+            locationName = "上海市"
+            locationErrorMessage = nil
+            return
+        }
         switch manager.authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()

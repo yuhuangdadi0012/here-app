@@ -21,6 +21,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SafetyService } from '../safety/safety.service';
 import { CreatePostDto } from './dto/create-post.dto';
 import { FeedEventDto } from './dto/feed-event.dto';
+import { MapClustersDto } from './dto/map-clusters.dto';
 import { PlacePostsDto } from './dto/place-posts.dto';
 import { UpdatePostPrivacyDto } from './dto/update-post-privacy.dto';
 
@@ -175,6 +176,72 @@ export class PostsService {
       .sort((left, right) => this.sortNearby(left, right, preferenceTerms, radiusKm, sort))
       .slice(0, 100);
     return { items: await this.withLikedState(items, viewerId) };
+  }
+
+  async mapClusters(dto: MapClustersDto, viewerId?: string) {
+    const shotAfter = this.shotAfter(dto.timeRange);
+    const north = Math.max(dto.north, dto.south);
+    const south = Math.min(dto.north, dto.south);
+    const east = Math.max(dto.east, dto.west);
+    const west = Math.min(dto.east, dto.west);
+    const contentType = dto.contentType === 'all' ? undefined : dto.contentType as PostContentType;
+    const mediaType = dto.mediaType === 'all' ? undefined : dto.mediaType === 'video' ? MediaType.video : MediaType.image;
+    const orderBy: Prisma.PostOrderByWithRelationInput[] = dto.sort === 'hot'
+      ? [{ likeCount: 'desc' }, { commentCount: 'desc' }, { publishedAt: 'desc' }]
+      : dto.sort === 'history'
+        ? [{ shotAt: 'asc' }, { publishedAt: 'asc' }]
+        : [{ publishedAt: 'desc' }];
+
+    const posts = await this.prisma.post.findMany({
+      where: {
+        status: PostStatus.published,
+        visibility: PostVisibility.public,
+        isSensitiveLocation: false,
+        contentType,
+        shotAt: shotAfter ? { gte: shotAfter } : undefined,
+        latitude: { gte: south, lte: north },
+        longitude: { gte: west, lte: east },
+        mediaAssets: mediaType ? { some: { mediaType, status: MediaStatus.ready } } : undefined,
+        user: { status: 'active', allowNearbyDiscovery: true }
+      },
+      orderBy,
+      take: 800,
+      include: postInclude
+    });
+
+    const cellSize = this.gridSizeForZoom(dto.zoom);
+    const grouped = new Map<string, typeof posts>();
+    for (const post of posts) {
+      if (post.latitude == null || post.longitude == null) continue;
+      const row = Math.floor(Number(post.latitude) / cellSize);
+      const column = Math.floor(Number(post.longitude) / cellSize);
+      const key = `z${Math.round(dto.zoom)}:${row}:${column}`;
+      grouped.set(key, [...(grouped.get(key) ?? []), post]);
+    }
+
+    const items = Array.from(grouped.entries()).map(([gridId, clusterPosts]) => {
+      const latitude = clusterPosts.reduce((sum, post) => sum + Number(post.latitude), 0) / clusterPosts.length;
+      const longitude = clusterPosts.reduce((sum, post) => sum + Number(post.longitude), 0) / clusterPosts.length;
+      const placeCounts = clusterPosts.reduce<Record<string, { count: number; place: NonNullable<(typeof clusterPosts)[number]['place']> }>>((counts, post) => {
+        if (!post.place) return counts;
+        const existing = counts[post.place.id] ?? { count: 0, place: post.place };
+        counts[post.place.id] = { ...existing, count: existing.count + 1 };
+        return counts;
+      }, {});
+      const dominantPlace = Object.values(placeCounts).sort((left, right) => right.count - left.count)[0]?.place ?? null;
+      const previewPost = clusterPosts[0];
+      return {
+        gridId,
+        latitude,
+        longitude,
+        count: clusterPosts.length,
+        dominantPlace,
+        previewMedia: previewPost.mediaAssets[0] ?? null,
+        previewPost
+      };
+    }).sort((left, right) => right.count - left.count).slice(0, 180);
+
+    return { items };
   }
 
   async placePosts(placeId: string, dto: PlacePostsDto, viewerId?: string) {
@@ -577,6 +644,10 @@ export class PostsService {
     if (sort === 'latest') return (right.publishedAt?.getTime() ?? 0) - (left.publishedAt?.getTime() ?? 0);
     if (sort === 'history') return (left.shotAt?.getTime() ?? 0) - (right.shotAt?.getTime() ?? 0);
     return this.nearbyScore(right, preferenceTerms, radiusKm) - this.nearbyScore(left, preferenceTerms, radiusKm);
+  }
+
+  private gridSizeForZoom(zoom: number) {
+    return Math.max(0.01, 360 / (2 ** Math.min(20, Math.max(1, zoom + 4))));
   }
 
   private visibleWhereForPlace(viewerId?: string): Prisma.PostWhereInput {

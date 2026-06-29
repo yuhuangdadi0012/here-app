@@ -4,6 +4,7 @@ import SwiftUI
 
 struct FeedView: View {
     @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var events: AppEventCenter
     @StateObject private var locationManager = LocationManager()
     @State private var recommendedPosts: [PostSummary] = []
     @State private var nearbyPosts: [PostSummary] = []
@@ -50,6 +51,7 @@ struct FeedView: View {
             .onChange(of: nearbyRadiusKm) { _, _ in Task { await reloadNearby() } }
             .onChange(of: nearbyTimeRange) { _, _ in Task { await reloadNearby() } }
             .onChange(of: nearbySort) { _, _ in Task { await reloadNearby() } }
+            .onChange(of: events.contentRevision) { _, _ in Task { await loadAllChannels() } }
             .sheet(item: $commentsPost) { post in
                 CommentsSheet(post: post)
                     .environmentObject(session)
@@ -209,6 +211,7 @@ struct FeedView: View {
                 switch ProcessInfo.processInfo.environment["HERE_QA_OVERLAY"] {
                 case "comments": commentsPost = first
                 case "location": locationSelection = LocationSelection(post: first, relatedPosts: recommendedPosts)
+                case "postDetail": detailPost = first
                 default: break
                 }
                 didOpenQAOverlay = true
@@ -1514,6 +1517,7 @@ private struct ProfileMetric: View {
 
 struct PostDetailView: View {
     @EnvironmentObject private var session: AppSession
+    @EnvironmentObject private var events: AppEventCenter
     @Environment(\.dismiss) private var dismiss
     let post: PostSummary
     @State private var commentsPost: PostSummary?
@@ -1522,6 +1526,7 @@ struct PostDetailView: View {
     @State private var locationSelection: LocationSelection?
     @State private var notice: String?
     @State private var isDeleting = false
+    @State private var showsDeleteConfirmation = false
     var body: some View {
         ZStack(alignment: .topTrailing) {
             ImmersivePostView(
@@ -1552,6 +1557,14 @@ struct PostDetailView: View {
         .alert("内容操作", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("知道了") {}
         } message: { Text(notice ?? "") }
+        .confirmationDialog("确认删除这条地点记忆？", isPresented: $showsDeleteConfirmation, titleVisibility: .visible) {
+            Button("删除，地图和地点页同步移除", role: .destructive) {
+                Task { await deletePost() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除成功后，这条内容会从地图、地点详情、附近流和你的个人时间轴中移除。")
+        }
     }
 
     private var ownerMenu: some View {
@@ -1566,13 +1579,14 @@ struct PostDetailView: View {
                 Task { await updatePrivacy("public") }
             }
             Button("删除内容", systemImage: "trash", role: .destructive) {
-                Task { await deletePost() }
+                showsDeleteConfirmation = true
             }
         } label: {
             Image(systemName: "ellipsis")
                 .padding()
                 .background(.ultraThinMaterial, in: Circle())
         }
+        .accessibilityIdentifier("post.owner.menu")
     }
 
     @MainActor private func updatePrivacy(_ visibility: String) async {
@@ -1584,6 +1598,7 @@ struct PostDetailView: View {
                 visibility: visibility,
                 locationVisibilityMode: post.locationVisibilityMode ?? "precise"
             )
+            events.notifyContentChanged()
             notice = visibility == "public" ? "已提交公开审核，通过后会出现在地点页和附近流。" : "隐私状态已更新。"
         } catch {
             notice = error.localizedDescription
@@ -1596,6 +1611,7 @@ struct PostDetailView: View {
         defer { isDeleting = false }
         do {
             try await APIClient.shared.deletePost(token: token, postId: post.id)
+            events.notifyContentChanged()
             dismiss()
         } catch {
             notice = error.localizedDescription

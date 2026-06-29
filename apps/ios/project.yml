@@ -27,3 +27,15 @@ targets:
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: Here 需要保存编辑后的内容与封面。
         INFOPLIST_KEY_NSCameraUsageDescription: Here 需要访问相机来记录现场回忆。
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Here 需要访问麦克风来拍摄带声音的视频。
+  HereUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests/HereUITests
+    dependencies:
+      - target: Here
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.here.app.uitests
+        SWIFT_VERSION: 6.0
+        GENERATE_INFOPLIST_FILE: true

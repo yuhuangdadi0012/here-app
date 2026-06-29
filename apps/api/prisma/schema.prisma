@@ -223,6 +223,7 @@ model Post {
   @@index([placeId, status, visibility, shotAt])
   @@index([userId, shotAt])
   @@index([geohash, status])
+  @@index([status, visibility, latitude, longitude])
   @@map("posts")
 }
 
@@ -281,6 +282,7 @@ model Place {
 
   @@index([name])
   @@index([geohash])
+  @@index([latitude, longitude])
   @@index([parentPlaceId])
   @@index([createdById])
   @@map("places")

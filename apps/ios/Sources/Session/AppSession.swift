@@ -50,6 +50,27 @@ final class AppSession: ObservableObject {
            let password = environment["HERE_QA_PASSWORD"] ?? argument(after: "-HereQAPassword") {
             Task { try? await login(email: email, password: password) }
         }
+        if arguments.contains("-HereUITestAuthenticated") {
+            accessToken = "ui-test-token"
+            user = UserProfile(
+                id: UUID(uuidString: "33333333-3333-3333-3333-333333333333")!,
+                hereId: "8a062498",
+                email: "ui-test@here.local",
+                phone: nil,
+                nickname: "Here 测试员",
+                avatarUrl: nil,
+                bio: "把去过的地方，慢慢留成一张地图。",
+                city: "上海",
+                gender: nil,
+                birthday: nil,
+                interests: ["旅行", "学校", "此刻"],
+                defaultPrivacy: "private",
+                allowNearbyDiscovery: true,
+                preciseLocationWarning: true,
+                messagePrivacy: "following",
+                memoryReminders: true
+            )
+        }
 #endif
     }
 

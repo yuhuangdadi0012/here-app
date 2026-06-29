@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct HereApp: App {
     @StateObject private var session = AppSession()
+    @StateObject private var events = AppEventCenter.shared
 
     var body: some Scene {
         WindowGroup {
@@ -14,6 +15,7 @@ struct HereApp: App {
                 }
             }
             .environmentObject(session)
+            .environmentObject(events)
         }
     }
 }

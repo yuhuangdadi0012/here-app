@@ -37,13 +37,6 @@ struct MapPreviewView: View {
                 styledMap
                 VStack {
                     mapStatusCard
-                    Text(locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted ? "定位兜底模式" : "定位可用模式")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .accessibilityIdentifier(locationManager.authorizationStatus == .denied || locationManager.authorizationStatus == .restricted ? "map.status.denied" : "map.status.allowed")
                     Spacer()
                 }
                 .padding(.top, 8)
@@ -93,13 +86,13 @@ struct MapPreviewView: View {
                 )
                 Task {
                     await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude)
-                    await loadMapClusters()
+                    scheduleClusterLoad(delay: .milliseconds(120))
                 }
             }
-            .onChange(of: radiusKm) { _, _ in Task { await reloadNearby(); await loadMapClusters() } }
-            .onChange(of: timeRange) { _, _ in Task { await reloadNearby(); await loadMapClusters() } }
-            .onChange(of: sort) { _, _ in Task { await reloadNearby(); await loadMapClusters() } }
-            .onChange(of: events.contentRevision) { _, _ in Task { await reloadNearby(); await loadMapClusters() } }
+            .onChange(of: radiusKm) { _, _ in Task { await reloadNearby(); scheduleClusterLoad(delay: .milliseconds(120)) } }
+            .onChange(of: timeRange) { _, _ in Task { await reloadNearby(); scheduleClusterLoad(delay: .milliseconds(120)) } }
+            .onChange(of: sort) { _, _ in Task { await reloadNearby(); scheduleClusterLoad(delay: .milliseconds(120)) } }
+            .onChange(of: events.contentRevision) { _, _ in Task { await reloadNearby(); scheduleClusterLoad(delay: .milliseconds(120)) } }
             .fullScreenCover(item: $selectedPost) { post in
                 PostDetailView(post: post).environmentObject(session)
             }
@@ -331,10 +324,10 @@ struct MapPreviewView: View {
     }
 
     @MainActor
-    private func scheduleClusterLoad() {
+    private func scheduleClusterLoad(delay: Duration = .milliseconds(350)) {
         clusterLoadTask?.cancel()
         clusterLoadTask = Task {
-            try? await Task.sleep(for: .milliseconds(350))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
             await loadMapClusters()
         }

@@ -32,3 +32,22 @@ This checklist is the release gate for Here photo/video publishing before enabli
 - Keep the current single-request upload for P0 if the manual pressure tests above pass on real devices.
 - Implement resumable/background upload before broad beta if any medium video or background/interruption test loses draft state, silently fails, or requires app restart to recover.
 - Minimal resumable upload must include persisted upload task state, retry, progress, draft recovery, and server-side chunk/session support.
+
+## Device Acceptance Run - 2026-06-30
+
+Device check: `xcrun xctrace list devices` showed only the Mac and iOS simulators. No physical iPhone was connected, so real network, background, and large media behavior cannot be honestly marked PASS.
+
+| Area | Status | Evidence / next action |
+| --- | --- | --- |
+| Small image upload | NEEDS_DEVICE_CONFIRMATION | Must run on a physical iPhone with the production API URL. Simulator UI tests cover publish entry and draft protection only. |
+| Multi-image upload | NEEDS_DEVICE_CONFIRMATION | Run three separate image posts in a row and verify no duplicate post or stale draft. |
+| Short video upload | NEEDS_DEVICE_CONFIRMATION | Current client shows progress and processing state, but a real file upload must be checked on-device. |
+| Medium video upload | NEEDS_DEVICE_CONFIRMATION | Run a 1-3 minute MP4 under 100 MB on Wi-Fi and cellular. |
+| Large video limit | PASS | Client blocks videos over 100 MB or over 5 minutes before upload. |
+| Weak network upload | NEEDS_DEVICE_CONFIRMATION | Requires Network Link Conditioner or real poor network. |
+| Background during upload | NEEDS_DEVICE_CONFIRMATION | Requires physical device behavior; simulator is not enough for release confidence. |
+| Network interruption | NEEDS_DEVICE_CONFIRMATION | Must disable network mid-upload on device and verify retry keeps the draft. |
+| Delete and privacy refresh | NEEDS_DEVICE_CONFIRMATION | API and UI entry are covered; real end-to-end refresh must be checked against production-like data. |
+| Place detail sections | PASS | UI test covers sections and empty state; real media rendering still needs device smoke. |
+
+Decision: do not implement resumable/background upload yet because no device failure was reproduced. Block broader TestFlight until the NEEDS_DEVICE_CONFIRMATION rows are run. If any critical upload row fails, implement the minimal upload task queue before beta.

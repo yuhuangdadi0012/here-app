@@ -33,6 +33,13 @@ final class HereP0UITests: XCTestCase {
         XCTAssertTrue(app.buttons["本周"].exists)
     }
 
+    func testPlaceDetailEmptyState() {
+        launch(arguments: ["-HereMockLocationAllowed"], environment: ["HERE_QA_PLACE_QUERY": "广州市第十三中学", "HERE_QA_EMPTY_PLACE": "1"])
+        XCTAssertTrue(app.navigationBars["地点内容"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["当前地点暂无公开内容"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["成为第一个把这段地点记忆留在 Here 的人。"].exists)
+    }
+
     func testPublishCategoryPrivacyAndDraftExitConfirmation() {
         launch(arguments: ["-HereMockLocationAllowed"])
         app.tabBars.buttons["发布"].tap()

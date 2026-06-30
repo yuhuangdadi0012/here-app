@@ -877,9 +877,18 @@ actor APIClient {
             return Data("{\"items\":[\(place)]}".utf8)
         }
         if path.contains("/posts/place/") {
+            if ProcessInfo.processInfo.environment["HERE_QA_EMPTY_PLACE"] == "1" {
+                return Data("{\"place\":\(place),\"items\":[]}".utf8)
+            }
             return Data("{\"place\":\(place),\"items\":[\(post)]}".utf8)
         }
         if path.contains("/places/") && path.hasSuffix("/timeline") {
+            if ProcessInfo.processInfo.environment["HERE_QA_EMPTY_PLACE"] == "1" {
+                let timeline = """
+                {"place":\(place),"stats":{"postCount":0,"collectionCount":0,"hiddenCount":0},"collected":false,"buckets":{"today":0,"week":0,"month":0,"year":0,"all":0,"years":[]},"latest":[],"hot":[],"mine":[],"publicHistory":[]}
+                """
+                return Data(timeline.utf8)
+            }
             let timeline = """
             {"place":\(place),"stats":{"postCount":1,"collectionCount":2,"hiddenCount":1},"collected":false,"buckets":{"today":1,"week":1,"month":1,"year":1,"all":1,"years":[{"year":2026,"count":1}]},"latest":[\(post)],"hot":[\(post)],"mine":[\(post)],"publicHistory":[\(post)]}
             """

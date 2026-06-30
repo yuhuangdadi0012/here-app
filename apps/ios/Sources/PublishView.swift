@@ -1,3 +1,4 @@
+import AVFoundation
 import MapKit
 import PhotosUI
 import SwiftUI
@@ -426,6 +427,11 @@ struct PublishView: View {
                 self.selectedMedia = nil
                 return
             }
+            if let seconds = await videoDurationSeconds(for: originalData), seconds > 5 * 60 {
+                notice = Notice(title: "视频太长", message: "首版支持 5 分钟以内的视频，避免弱网下上传失败。")
+                self.selectedMedia = nil
+                return
+            }
             mediaKind = .video
             mediaData = originalData
             uploadPhase = "视频已选择，发布后会进入转码处理"
@@ -553,7 +559,12 @@ struct PublishView: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             } else if mediaKind == .video, mediaData != nil {
-                Label("视频发布后会显示上传进度，并进入后台 processing 状态生成封面。", systemImage: "video.badge.ellipsis")
+                Label("视频发布后会显示上传进度，并进入后台 processing 状态生成封面。首版支持 5 分钟 / 100MB 内短视频。", systemImage: "video.badge.ellipsis")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if isPublishing {
+                Label("网络慢时请保持页面打开；失败后草稿会保留，可直接重试。", systemImage: "wifi.exclamationmark")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -590,6 +601,21 @@ struct PublishView: View {
 
     private func updateDraftState() {
         events.hasUnsavedPublishDraft = hasUnsavedDraft && !isPublishing
+    }
+
+    private func videoDurationSeconds(for data: Data) async -> Double? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("here-video-duration-\(UUID().uuidString).mp4")
+        do {
+            try data.write(to: url, options: .atomic)
+            defer { try? FileManager.default.removeItem(at: url) }
+            let asset = AVURLAsset(url: url)
+            let duration = try await asset.load(.duration)
+            let seconds = CMTimeGetSeconds(duration)
+            return seconds.isFinite ? seconds : nil
+        } catch {
+            return nil
+        }
     }
 
     private var draftCaptionBinding: Binding<String> {

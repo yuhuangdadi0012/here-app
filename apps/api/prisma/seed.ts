@@ -3,6 +3,7 @@ import {
   MediaType,
   NotificationType,
   PlaceType,
+  PostContentType,
   PostStatus,
   PostType,
   PostVisibility,
@@ -234,6 +235,7 @@ async function seedProvincePosts(currentUserId: string) {
       update: {
         userId: currentUserId,
         type: PostType.photo,
+        contentType: PostContentType.travel,
         title: `${place.province}足迹`,
         description: `在${place.city}留下的一段测试回忆，用来验证全国足迹地图。`,
         visibility: isPublic ? PostVisibility.public : PostVisibility.private,
@@ -253,6 +255,7 @@ async function seedProvincePosts(currentUserId: string) {
         id: postId,
         userId: currentUserId,
         type: PostType.photo,
+        contentType: PostContentType.travel,
         title: `${place.province}足迹`,
         description: `在${place.city}留下的一段测试回忆，用来验证全国足迹地图。`,
         visibility: isPublic ? PostVisibility.public : PostVisibility.private,
@@ -310,11 +313,20 @@ async function seedSocialPosts(socialUserIds: string[], realPhotoFiles: string[]
       const imageSize = statSync(resolve(uploadDirectory, fileName)).size;
 
       const isVideo = hasVideo && itemIndex === 0 && userIndex % 3 === 0;
+      const contentTypes = [
+        PostContentType.activity,
+        PostContentType.travel,
+        PostContentType.restaurant,
+        PostContentType.scenic,
+        PostContentType.daily
+      ];
+      const contentType = contentTypes[(sequence - 1) % contentTypes.length];
       await prisma.post.upsert({
         where: { id: postId },
         update: {
           userId,
           type: isVideo ? PostType.video : PostType.photo,
+          contentType,
           title: `${place.city}的${isVideo ? '此刻' : '回忆'}`,
           description: socialCaptions[(sequence - 1) % socialCaptions.length],
           visibility: PostVisibility.public,
@@ -334,6 +346,7 @@ async function seedSocialPosts(socialUserIds: string[], realPhotoFiles: string[]
           id: postId,
           userId,
           type: isVideo ? PostType.video : PostType.photo,
+          contentType,
           title: `${place.city}的${isVideo ? '此刻' : '回忆'}`,
           description: socialCaptions[(sequence - 1) % socialCaptions.length],
           visibility: PostVisibility.public,
@@ -408,6 +421,7 @@ async function seedSchoolPosts(socialUserIds: string[], realPhotoFiles: string[]
       where: { id: postId },
       update: {
         userId: socialUserIds[index % socialUserIds.length], type: isVideo ? PostType.video : PostType.photo,
+        contentType: PostContentType.school,
         title, description, visibility: isLocked ? PostVisibility.answer_required : PostVisibility.public,
         accessQuestion: isLocked ? '初二1016班班主任的名字？' : null,
         accessAnswerHash: isLocked ? answerHash : null,
@@ -417,6 +431,7 @@ async function seedSchoolPosts(socialUserIds: string[], realPhotoFiles: string[]
       },
       create: {
         id: postId, userId: socialUserIds[index % socialUserIds.length], type: isVideo ? PostType.video : PostType.photo,
+        contentType: PostContentType.school,
         title, description, visibility: isLocked ? PostVisibility.answer_required : PostVisibility.public,
         accessQuestion: isLocked ? '初二1016班班主任的名字？' : null,
         accessAnswerHash: isLocked ? answerHash : null,

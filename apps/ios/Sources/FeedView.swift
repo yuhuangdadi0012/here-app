@@ -133,13 +133,15 @@ struct FeedView: View {
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
-                        ForEach(posts) { post in
+                        ForEach(Array(posts.enumerated()), id: \.element.id) { position, post in
                             ImmersivePostView(
                                 post: post,
+                                feedPosition: position,
                                 onAvatar: { profileUser = post.user },
                                 onComments: { commentsPost = post },
                                 onShare: { sharePost = post },
-                                onLocation: { locationSelection = LocationSelection(post: post, relatedPosts: posts) }
+                                onLocation: { locationSelection = LocationSelection(post: post, relatedPosts: posts) },
+                                onNotInterested: { hideFromCurrentFeed(post.id) }
                             )
                             .environmentObject(session)
                             .containerRelativeFrame(.vertical)
@@ -187,10 +189,16 @@ struct FeedView: View {
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
-        let coordinate = locationManager.location?.coordinate
+        let liveCoordinate = locationManager.location?.coordinate
+        let coordinate = liveCoordinate
             ?? CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737)
         do {
-            async let recommended = APIClient.shared.publicFeed(token: token)
+            async let recommended = APIClient.shared.publicFeed(
+                token: token,
+                sessionId: session.recommendationSessionId,
+                latitude: liveCoordinate?.latitude,
+                longitude: liveCoordinate?.longitude
+            )
             async let nearby = APIClient.shared.nearbyPosts(
                 latitude: coordinate.latitude,
                 longitude: coordinate.longitude,
@@ -242,6 +250,17 @@ struct FeedView: View {
         let coordinate = locationManager.location?.coordinate
             ?? CLLocationCoordinate2D(latitude: 31.2304, longitude: 121.4737)
         await loadNearby(latitude: coordinate.latitude, longitude: coordinate.longitude)
+    }
+
+    private func hideFromCurrentFeed(_ postId: UUID) {
+        switch selectedChannel {
+        case .recommended, .travel:
+            recommendedPosts.removeAll { $0.id == postId }
+        case .nearby:
+            nearbyPosts.removeAll { $0.id == postId }
+        case .following:
+            followingPosts.removeAll { $0.id == postId }
+        }
     }
 }
 
@@ -397,21 +416,34 @@ private struct FeedChannelHeader: View {
 struct ImmersivePostView: View {
     @EnvironmentObject private var session: AppSession
     let post: PostSummary
+    let feedPosition: Int
     let onAvatar: () -> Void
     let onComments: () -> Void
     let onShare: () -> Void
     let onLocation: () -> Void
+    let onNotInterested: () -> Void
     @State private var liked = false
     @State private var likeCount: Int
     @State private var isTogglingLike = false
     @State private var didTrackImpression = false
+    @State private var appearedAt: Date?
 
-    init(post: PostSummary, onAvatar: @escaping () -> Void, onComments: @escaping () -> Void, onShare: @escaping () -> Void, onLocation: @escaping () -> Void) {
+    init(
+        post: PostSummary,
+        feedPosition: Int,
+        onAvatar: @escaping () -> Void,
+        onComments: @escaping () -> Void,
+        onShare: @escaping () -> Void,
+        onLocation: @escaping () -> Void,
+        onNotInterested: @escaping () -> Void
+    ) {
         self.post = post
+        self.feedPosition = feedPosition
         self.onAvatar = onAvatar
         self.onComments = onComments
         self.onShare = onShare
         self.onLocation = onLocation
+        self.onNotInterested = onNotInterested
         _liked = State(initialValue: post.liked ?? false)
         _likeCount = State(initialValue: post.likeCount)
     }
@@ -427,7 +459,10 @@ struct ImmersivePostView: View {
 
                 VStack(alignment: .leading, spacing: 9) {
                     Spacer()
-                    Button(action: onAvatar) {
+                    Button {
+                        trackSecondaryEvent("creator_profile_visit")
+                        onAvatar()
+                    } label: {
                         Text("@\(post.user.nickname)")
                             .font(.headline)
                     }
@@ -436,7 +471,10 @@ struct ImmersivePostView: View {
                         .font(.body)
                         .lineLimit(3)
                     if let place = post.place {
-                        Button(action: onLocation) {
+                        Button {
+                            trackSecondaryEvent("location_click")
+                            onLocation()
+                        } label: {
                             Label(place.name, systemImage: "mappin.and.ellipse")
                                 .font(.subheadline.bold())
                                 .padding(.horizontal, 11).padding(.vertical, 7)
@@ -462,7 +500,10 @@ struct ImmersivePostView: View {
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .leading)
 
                 VStack(spacing: 20) {
-                    Button(action: onAvatar) {
+                    Button {
+                        trackSecondaryEvent("creator_profile_visit")
+                        onAvatar()
+                    } label: {
                         Circle()
                             .fill(.white.opacity(0.22))
                             .frame(width: 50, height: 50)
@@ -484,11 +525,16 @@ struct ImmersivePostView: View {
             .clipped()
         }
         .background(.black)
-        .task {
-            guard !didTrackImpression, let token = session.accessToken else { return }
-            didTrackImpression = true
-            try? await APIClient.shared.trackFeedEvent(token: token, postId: post.id, eventType: "impression")
+        .contextMenu {
+            Button(role: .destructive) {
+                trackSecondaryEvent("not_interested")
+                onNotInterested()
+            } label: {
+                Label("不感兴趣", systemImage: "hand.thumbsdown")
+            }
         }
+        .onAppear { trackAppearance() }
+        .onDisappear { trackExit() }
     }
 
     @MainActor
@@ -507,6 +553,74 @@ struct ImmersivePostView: View {
         } catch {
             liked = previousLiked
             likeCount = previousCount
+        }
+    }
+
+    private func trackAppearance() {
+        appearedAt = Date()
+        guard !didTrackImpression, let token = session.accessToken else { return }
+        didTrackImpression = true
+        let recommendation = post.recommendation
+        Task {
+            try? await APIClient.shared.trackFeedEvent(
+                token: token,
+                postId: post.id,
+                eventType: "impression",
+                recommendation: recommendation,
+                metadata: ["renderedPosition": feedPosition]
+            )
+            if post.mediaAssets.first?.mediaType == "video" {
+                try? await APIClient.shared.trackFeedEvent(
+                    token: token,
+                    postId: post.id,
+                    eventType: "video_start",
+                    recommendation: recommendation
+                )
+            }
+        }
+    }
+
+    private func trackExit() {
+        guard let appearedAt, let token = session.accessToken else { return }
+        self.appearedAt = nil
+        let watchTimeMs = max(0, Int(Date().timeIntervalSince(appearedAt) * 1_000))
+        let mediaDurationMs = post.mediaAssets.first?.duration.map { $0 * 1_000 }
+        let watchRatio = mediaDurationMs.map { min(20, Double(watchTimeMs) / Double(max(1, $0))) }
+        let eventType = watchTimeMs < 1_500 ? "rapid_skip" : watchTimeMs < 5_000 ? "skip" : "exit"
+        Task {
+            try? await APIClient.shared.trackFeedEvent(
+                token: token,
+                postId: post.id,
+                eventType: eventType,
+                durationMs: watchTimeMs,
+                recommendation: post.recommendation,
+                watchTimeMs: watchTimeMs,
+                mediaDurationMs: mediaDurationMs,
+                watchRatio: watchRatio
+            )
+            if let watchRatio, watchRatio >= 0.9 {
+                try? await APIClient.shared.trackFeedEvent(
+                    token: token,
+                    postId: post.id,
+                    eventType: "view_complete",
+                    recommendation: post.recommendation,
+                    watchTimeMs: watchTimeMs,
+                    mediaDurationMs: mediaDurationMs,
+                    watchRatio: watchRatio
+                )
+            }
+        }
+    }
+
+    private func trackSecondaryEvent(_ eventType: String) {
+        guard let token = session.accessToken else { return }
+        Task {
+            try? await APIClient.shared.trackFeedEvent(
+                token: token,
+                postId: post.id,
+                eventType: eventType,
+                recommendation: post.recommendation
+            )
         }
     }
 }
@@ -1531,10 +1645,12 @@ struct PostDetailView: View {
         ZStack(alignment: .topTrailing) {
             ImmersivePostView(
                 post: post,
+                feedPosition: post.recommendation?.position ?? 0,
                 onAvatar: { profileUser = post.user },
                 onComments: { commentsPost = post },
                 onShare: { sharePost = post },
-                onLocation: { locationSelection = LocationSelection(post: post) }
+                onLocation: { locationSelection = LocationSelection(post: post) },
+                onNotInterested: { dismiss() }
             )
             Button { dismiss() } label: { Image(systemName: "xmark").padding().background(.ultraThinMaterial, in: Circle()) }
                 .padding()

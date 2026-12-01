@@ -4,6 +4,10 @@ import { IsArray, IsDateString, IsEnum, IsOptional, IsString, IsUUID, Length } f
 
 export class CreatePostDto {
   @IsOptional()
+  @IsUUID('4')
+  publishRequestId?: string;
+
+  @IsOptional()
   @IsEnum(PostType)
   type: PostType = PostType.photo;
 

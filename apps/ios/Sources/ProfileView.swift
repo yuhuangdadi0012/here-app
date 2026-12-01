@@ -10,6 +10,7 @@ struct ProfileView: View {
     @StateObject private var locationManager = LocationManager()
     @State private var posts: [PostSummary] = []
     @State private var stats = ProfileStats.empty
+    @State private var memoryDigest: MemoryDigest?
     @State private var cameraPosition: MapCameraPosition = .region(Self.chinaRegion)
     @State private var visibleRegion = Self.chinaRegion
     @State private var mapFitID = UUID()
@@ -26,6 +27,7 @@ struct ProfileView: View {
     @State private var showsSettings = false
     @State private var showsPeopleDiscovery = false
     @State private var showsVisitors = false
+    @State private var showsMemories = false
     @State private var showsEditProfile = false
     @State private var shouldFocusOnCurrentLocation = false
     @FocusState private var searchFieldIsFocused: Bool
@@ -44,6 +46,8 @@ struct ProfileView: View {
                     ProfileTopActions(
                         onAddFriend: { showsPeopleDiscovery = true },
                         onVisitors: { showsVisitors = true },
+                        memoryCount: memoryDigest?.itemCount ?? 0,
+                        onMemories: { showsMemories = true },
                         onSearch: {
                             withAnimation(.snappy) {
                                 showsGlobe = false
@@ -115,6 +119,12 @@ struct ProfileView: View {
             }
             .sheet(isPresented: $showsVisitors) {
                 VisitorPrivacySheet()
+            }
+            .sheet(isPresented: $showsMemories) {
+                MemoryDigestSheet(digest: memoryDigest) { post in
+                    showsMemories = false
+                    selectedPost = post
+                }
             }
             .sheet(isPresented: $showsEditProfile) {
                 EditProfileSheet().environmentObject(session)
@@ -417,6 +427,7 @@ struct ProfileView: View {
             posts = newPosts
             stats = newStats
             session.applyProfile(newUser)
+            memoryDigest = try? await APIClient.shared.memoryDigest(token: token)
             DispatchQueue.main.async {
                 fitAllMemories()
             }
@@ -706,7 +717,7 @@ private struct PeopleDiscoverySheet: View {
 
     @MainActor private func load() async {
         guard let token = session.accessToken else { return }
-        async let posts = APIClient.shared.publicFeed(token: token)
+        async let posts = APIClient.shared.publicFeed(token: token, sessionId: session.recommendationSessionId)
         async let following = APIClient.shared.socialUsers(token: token, kind: "following")
         let loadedPosts = (try? await posts) ?? []
         let loadedFollowing = (try? await following) ?? []
@@ -921,6 +932,8 @@ private struct BlockedUsersSheet: View {
 private struct ProfileTopActions: View {
     let onAddFriend: () -> Void
     let onVisitors: () -> Void
+    let memoryCount: Int
+    let onMemories: () -> Void
     let onSearch: () -> Void
     let onSettings: () -> Void
 
@@ -928,6 +941,7 @@ private struct ProfileTopActions: View {
         HStack(spacing: 0) {
             action("添加朋友", icon: "person.badge.plus", action: onAddFriend)
             action("新访客", icon: "clock.arrow.circlepath", action: onVisitors)
+            action("回忆", icon: "photo.on.rectangle.angled", badge: memoryCount, action: onMemories)
             action("搜索", icon: "magnifyingglass", action: onSearch)
             Button(action: onSettings) {
                 Image(systemName: "line.3.horizontal")
@@ -946,13 +960,179 @@ private struct ProfileTopActions: View {
         }
     }
 
-    private func action(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func action(_ title: String, icon: String, badge: Int = 0, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon)
-                .font(.caption.bold())
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
+            ZStack(alignment: .topTrailing) {
+                VStack(spacing: 2) {
+                    Image(systemName: icon)
+                        .font(.caption.bold())
+                    Text(title)
+                        .font(.caption2.bold())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                if badge > 0 {
+                    Text("\(min(badge, 99))")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(Color.orange, in: Circle())
+                        .offset(x: 2, y: 2)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct MemoryDigestSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let digest: MemoryDigest?
+    let onOpenPost: (PostSummary) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let digest, digest.itemCount > 0 {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 22) {
+                            if !digest.onThisDay.isEmpty {
+                                memorySection(
+                                    title: "往年今日",
+                                    subtitle: "同一天曾经留下的地点和画面",
+                                    posts: digest.onThisDay
+                                )
+                            }
+                            if !digest.thisMonth.isEmpty {
+                                memorySection(
+                                    title: "这个月的往年",
+                                    subtitle: "从相同月份里重新发现记忆",
+                                    posts: digest.thisMonth
+                                )
+                            }
+                            if !digest.years.isEmpty {
+                                yearlySection(digest.years)
+                            }
+                        }
+                        .padding(16)
+                    }
+                } else {
+                    ContentUnavailableView(
+                        "还没有可回顾的回忆",
+                        systemImage: "photo.on.rectangle.angled",
+                        description: Text("发布带拍摄时间和地点的内容后，Here 会在合适的时间带你回顾。")
+                    )
+                }
+            }
+            .navigationTitle("回忆盒子")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func memorySection(title: String, subtitle: String, posts: [PostSummary]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(title: title, subtitle: subtitle)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(posts) { post in
+                        MemoryDigestPostCard(post: post) {
+                            onOpenPost(post)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func yearlySection(_ years: [MemoryYearSummary]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(title: "年度足迹", subtitle: "按年沉淀下来的地点与记忆")
+            ForEach(years) { year in
+                Button {
+                    if let coverPost = year.coverPost {
+                        onOpenPost(coverPost)
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        AsyncImage(url: year.coverPost?.mediaAssets.first?.displayURL) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFill()
+                            } else {
+                                Color.teal.opacity(0.16)
+                                    .overlay { Image(systemName: "map.fill").foregroundStyle(.teal) }
+                            }
+                        }
+                        .frame(width: 78, height: 78)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(verbatim: "\(year.year) 年")
+                                .font(.headline)
+                            Text("\(year.placeCount) 个地点 · \(year.postCount) 段回忆")
+                                .font(.subheadline)
+                            Text(year.cities.isEmpty ? "记录中的足迹" : year.cities.prefix(3).joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if year.coverPost != nil {
+                            Image(systemName: "chevron.right")
+                                .font(.caption.bold())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(10)
+                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .disabled(year.coverPost == nil)
+            }
+        }
+    }
+
+    private func sectionHeader(title: String, subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.title3.bold())
+            Text(subtitle).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct MemoryDigestPostCard: View {
+    let post: PostSummary
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 7) {
+                AsyncImage(url: post.mediaAssets.first?.displayURL) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Color.gray.opacity(0.16)
+                            .overlay { Image(systemName: "photo").foregroundStyle(.secondary) }
+                    }
+                }
+                .frame(width: 172, height: 112)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                Text(post.place?.name ?? "一段回忆")
+                    .font(.subheadline.bold())
+                    .lineLimit(1)
+                Text(post.memoryTimeText)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 172, alignment: .leading)
         }
         .buttonStyle(.plain)
     }

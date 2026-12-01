@@ -143,6 +143,7 @@ struct LocationDetailView: View {
     private var detailControls: some View {
         VStack(spacing: 10) {
             detailHeader
+            if timeline != nil { placeActions }
             if let timeline { timelineSummary(timeline) }
             contentSectionBar
             searchBar
@@ -235,14 +236,6 @@ struct LocationDetailView: View {
 
     private var headerActions: some View {
         HStack(spacing: 8) {
-            if let timeline {
-                Button(timeline.collected ? "已收藏" : "收藏") { Task { await toggleCollection() } }
-                    .font(.caption.bold())
-                    .buttonStyle(.bordered)
-                ShareLink(item: shareText) {
-                    Image(systemName: "square.and.arrow.up")
-                }
-            }
             Button { layout = layout == .grid ? .feed : .grid } label: {
                 Image(systemName: layout == .grid ? "rectangle.portrait.on.rectangle.portrait" : "square.grid.2x2")
             }
@@ -250,6 +243,62 @@ struct LocationDetailView: View {
     }
 
     private var shareText: String { "\(location.name) · Here 此地" }
+
+    private var placeActions: some View {
+        HStack(spacing: 4) {
+            relationshipButton("收藏", icon: "star", selectedIcon: "star.fill", type: "favorite")
+            relationshipButton("想去", icon: "bookmark", selectedIcon: "bookmark.fill", type: "want_to_go")
+            relationshipButton("去过", icon: "checkmark.circle", selectedIcon: "checkmark.circle.fill", type: "visited")
+            Button(action: openDirections) {
+                actionLabel("导航", icon: "arrow.triangle.turn.up.right.diamond")
+            }
+            .buttonStyle(.plain)
+            ShareLink(item: shareText) {
+                actionLabel("分享", icon: "square.and.arrow.up")
+            }
+            .buttonStyle(.plain)
+        }
+        .accessibilityIdentifier("location.relationship.actions")
+    }
+
+    private func relationshipButton(_ title: String, icon: String, selectedIcon: String, type: String) -> some View {
+        let selected = relationshipIsActive(type)
+        let inferredVisit = type == "visited" && selected && timeline?.relationships.visitedManually != true
+        return Button {
+            Task { await toggleRelationship(type) }
+        } label: {
+            actionLabel(inferredVisit ? "已去过" : title, icon: selected ? selectedIcon : icon)
+                .foregroundStyle(selected ? Color.teal : Color.primary)
+        }
+        .buttonStyle(.plain)
+        .disabled(inferredVisit)
+    }
+
+    private func actionLabel(_ title: String, icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.body.weight(.semibold))
+            Text(title).font(.caption2.bold()).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 46)
+        .contentShape(Rectangle())
+    }
+
+    private func relationshipIsActive(_ type: String) -> Bool {
+        guard let relationships = timeline?.relationships else { return false }
+        switch type {
+        case "want_to_go": return relationships.wantToGo
+        case "visited": return relationships.visited
+        default: return relationships.favorite
+        }
+    }
+
+    private func openDirections() {
+        let placemark = MKPlacemark(coordinate: location.coordinate)
+        let item = MKMapItem(placemark: placemark)
+        item.name = location.name
+        item.openInMaps(launchOptions: [MKLaunchOptionsDirectionsModeKey: MKLaunchOptionsDirectionsModeDriving])
+    }
 
     private var gridContent: some View {
         ScrollView {
@@ -279,7 +328,7 @@ struct LocationDetailView: View {
     private var feedContent: some View {
         ScrollView(.vertical) {
             LazyVStack(spacing: 0) {
-                ForEach(displayedPosts) { post in
+                ForEach(Array(displayedPosts.enumerated()), id: \.element.id) { index, post in
                     if post.locked == true {
                         Button { lockedPost = post } label: {
                             VStack(spacing: 14) { Image(systemName: "lock.fill").font(.largeTitle); Text(post.title ?? "受保护的回忆"); Text("回答发布者的问题后查看").font(.caption) }
@@ -288,10 +337,12 @@ struct LocationDetailView: View {
                     } else {
                         ImmersivePostView(
                             post: post,
+                            feedPosition: post.recommendation?.position ?? index,
                             onAvatar: { profileUser = post.user },
                             onComments: { commentsPost = post },
                             onShare: { sharePost = post },
-                            onLocation: {}
+                            onLocation: {},
+                            onNotInterested: { posts.removeAll { $0.id == post.id } }
                         )
                             .environmentObject(session).containerRelativeFrame(.vertical)
                     }
@@ -392,21 +443,35 @@ struct LocationDetailView: View {
         timeline = try? await APIClient.shared.placeTimeline(token: session.accessToken, placeId: id, range: timelineRange, year: selectedYear)
     }
 
-    @MainActor private func toggleCollection() async {
+    @MainActor private func toggleRelationship(_ type: String) async {
         guard let token = session.accessToken, let id = UUID(uuidString: location.id) else { return }
         do {
-            let collected = try await APIClient.shared.togglePlaceCollection(token: token, placeId: id)
+            let active = try await APIClient.shared.togglePlaceCollection(token: token, placeId: id, type: type)
             if let old = timeline {
+                let previous = old.relationships
+                let next = PlaceRelationships(
+                    favorite: type == "favorite" ? active : previous.favorite,
+                    wantToGo: type == "want_to_go" ? active : previous.wantToGo,
+                    visited: type == "visited" ? (active || !old.mine.isEmpty) : previous.visited,
+                    visitedManually: type == "visited" ? active : previous.visitedManually
+                )
+                let favoriteDelta = type == "favorite" && previous.favorite != active ? (active ? 1 : -1) : 0
                 timeline = PlaceTimeline(
                     place: old.place,
-                    stats: old.stats,
-                    collected: collected,
+                    stats: PlaceTimelineStats(
+                        postCount: old.stats.postCount,
+                        collectionCount: max(0, old.stats.collectionCount + favoriteDelta),
+                        hiddenCount: old.stats.hiddenCount
+                    ),
+                    collected: next.favorite,
+                    relationships: next,
                     buckets: old.buckets,
                     latest: old.latest,
                     hot: old.hot,
                     mine: old.mine,
                     publicHistory: old.publicHistory
                 )
+                events.notifyContentChanged()
             } else {
                 await loadTimeline()
             }

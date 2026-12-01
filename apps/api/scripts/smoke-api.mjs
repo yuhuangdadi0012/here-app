@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 
 const base = process.env.HERE_API_URL ?? 'http://127.0.0.1:3001/api';
 const email = process.env.HERE_SMOKE_EMAIL ?? 'ios-test@here.local';
@@ -45,11 +46,52 @@ async function main() {
   const timeline = await request(`/places/${school.id}/timeline?range=all`, { headers });
   assert.ok(timeline.buckets.all > 0, 'place timeline should return bucket counts');
   assert.ok(Array.isArray(timeline.latest), 'place timeline should return latest posts');
+  assert.equal(typeof timeline.relationships.favorite, 'boolean');
+  assert.equal(typeof timeline.relationships.wantToGo, 'boolean');
+  assert.equal(typeof timeline.relationships.visited, 'boolean');
 
   const collectionA = await request(`/places/${school.id}/collection`, { method: 'POST', headers });
   assert.equal(typeof collectionA.collected, 'boolean');
+  assert.equal(collectionA.type, 'favorite');
   const collectionB = await request(`/places/${school.id}/collection`, { method: 'POST', headers });
   assert.notEqual(collectionA.collected, collectionB.collected, 'place collection should toggle');
+
+  const initialWantToGo = timeline.relationships.wantToGo;
+  const initialVisited = timeline.relationships.visitedManually ?? false;
+  let wantToGo = await request(`/places/${school.id}/collection?type=want_to_go`, { method: 'POST', headers });
+  if (!wantToGo.active) {
+    wantToGo = await request(`/places/${school.id}/collection?type=want_to_go`, { method: 'POST', headers });
+  }
+  assert.equal(wantToGo.type, 'want_to_go');
+  assert.equal(wantToGo.active, true);
+
+  let visited = await request(`/places/${school.id}/collection?type=visited`, { method: 'POST', headers });
+  if (!visited.active) {
+    visited = await request(`/places/${school.id}/collection?type=visited`, { method: 'POST', headers });
+  }
+  assert.equal(visited.type, 'visited');
+  assert.equal(visited.active, true);
+
+  const library = await request('/places/me/library', { headers });
+  assert.ok(Array.isArray(library.items), 'private place library should return items');
+  const librarySchool = library.items.find((item) => item.place.id === school.id);
+  assert.equal(librarySchool?.states.wantToGo, true, 'private place library should include want-to-go state');
+  assert.equal(librarySchool?.states.visited, true, 'private place library should include visited state');
+  assert.ok(library.counts.wantToGo > 0);
+  assert.ok(library.counts.visited > 0);
+
+  const memories = await request('/places/me/memories', { headers });
+  assert.ok(memories.generatedAt, 'memory digest should include generation time');
+  assert.ok(Array.isArray(memories.onThisDay));
+  assert.ok(Array.isArray(memories.thisMonth));
+  assert.ok(Array.isArray(memories.years));
+
+  if (wantToGo.active !== initialWantToGo) {
+    await request(`/places/${school.id}/collection?type=want_to_go`, { method: 'POST', headers });
+  }
+  if (visited.active !== initialVisited) {
+    await request(`/places/${school.id}/collection?type=visited`, { method: 'POST', headers });
+  }
 
   const nearby = await request('/posts/nearby?latitude=23.1258&longitude=113.2729&radiusKm=10&timeRange=all', { headers });
   assert.ok(nearby.items.every((item) => item.distanceMeters <= 10_000), 'nearby must respect radius');
@@ -73,6 +115,7 @@ async function main() {
   assert.equal(customA.id, customB.id, 'duplicate custom place should be reused');
 
   const form = new FormData();
+  form.append('publishRequestId', randomUUID());
   form.append('type', 'photo');
   form.append('placeId', customA.id);
   form.append('description', 'Here smoke private memory');
@@ -85,6 +128,10 @@ async function main() {
   assert.equal(created.visibility, 'private');
   assert.equal(created.contentType, 'daily');
   assert.equal(created.locationVisibilityMode, 'fuzzy');
+  const retried = await request('/posts', { method: 'POST', headers, body: form });
+  assert.equal(retried.id, created.id, 'repeat publishing should return the original post');
+  const mediaLink = new URL(created.mediaAssets[0].originalUrl, base);
+  assert.equal((await fetch(mediaLink)).status, 200, 'owner-issued media link should work');
 
   const publicReview = await request(`/posts/${created.id}/privacy`, json('PATCH', token, {
     visibility: 'public',
@@ -99,14 +146,15 @@ async function main() {
   assert.equal(privateAgain.locationVisibilityMode, 'hidden');
   const deletedPost = await request(`/posts/${created.id}`, { method: 'DELETE', headers });
   assert.equal(deletedPost.deleted, true);
+  assert.equal((await fetch(mediaLink)).status, 404, 'old media link must stop working after delete');
 
   const likeA = await request(`/posts/${post.id}/like`, { method: 'POST', headers });
   const likeB = await request(`/posts/${post.id}/like`, { method: 'POST', headers });
   assert.notEqual(likeA.liked, likeB.liked, 'like should toggle');
   const likeOn = likeB.liked ? likeB : await request(`/posts/${post.id}/like`, { method: 'POST', headers });
   assert.equal(likeOn.liked, true);
-  const likedFeed = await request('/posts/feed', { headers });
-  assert.equal(likedFeed.items.find((item) => item.id === post.id)?.liked, true, 'feed should return viewer liked state');
+  const likedPlace = await request(`/posts/place/${post.place.id}?sort=newest`, { headers });
+  assert.equal(likedPlace.items.find((item) => item.id === post.id)?.liked, true, 'post collections should return viewer liked state');
 
   const comment = await request(`/posts/${post.id}/comments`, json('POST', token, { text: 'Here smoke comment' }));
   const commentLike = await request(`/posts/comments/${comment.id}/like`, { method: 'POST', headers });

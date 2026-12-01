@@ -13,6 +13,7 @@ export class OptionalJwtAuthGuard implements CanActivate {
     if (!header.startsWith('Bearer ')) throw new UnauthorizedException('Invalid authorization header');
     try {
       const payload = await this.jwt.verifyAsync<{ sub: string }>(header.slice(7).trim());
+      if (typeof payload.sub !== 'string') return true;
       const user = await this.users.findById(payload.sub);
       if (!user || user.status !== 'active') throw new Error('Inactive user');
       request.user = this.users.toSafeUser(user);

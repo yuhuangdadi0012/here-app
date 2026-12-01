@@ -70,6 +70,7 @@ struct PostSummary: Decodable, Identifiable {
     let locked: Bool?
     let accessQuestion: String?
     let liked: Bool?
+    let recommendation: PostRecommendation?
 }
 
 struct PostCollection: Decodable {
@@ -96,7 +97,19 @@ struct PostMedia: Decodable, Identifiable {
     let originalUrl: String?
     let thumbnailUrl: String?
     let hlsUrl: String?
+    let duration: Int?
     let status: String?
+}
+
+struct PostRecommendation: Decodable {
+    let recommendationId: UUID
+    let sessionId: UUID
+    let position: Int
+    let source: String
+    let reason: String
+    let algorithmVersion: String
+    let experimentVariant: String
+    let exploration: Bool
 }
 
 struct ProfileStats: Decodable {
@@ -202,11 +215,56 @@ struct PlaceTimeline: Decodable {
     let place: Place
     let stats: PlaceTimelineStats
     let collected: Bool
+    let relationships: PlaceRelationships
     let buckets: PlaceTimelineBuckets
     let latest: [PostSummary]
     let hot: [PostSummary]
     let mine: [PostSummary]
     let publicHistory: [PostSummary]
+}
+
+struct PlaceRelationships: Decodable {
+    let favorite: Bool
+    let wantToGo: Bool
+    let visited: Bool
+    let visitedManually: Bool?
+}
+
+struct PlaceLibrary: Decodable {
+    let items: [PlaceLibraryItem]
+    let counts: PlaceLibraryCounts
+}
+
+struct PlaceLibraryItem: Decodable, Identifiable {
+    let place: Place
+    let states: PlaceRelationships
+    let lastVisitedAt: String?
+    let postCount: Int
+    var id: UUID { place.id }
+}
+
+struct PlaceLibraryCounts: Decodable {
+    let visited: Int
+    let favorites: Int
+    let wantToGo: Int
+}
+
+struct MemoryDigest: Decodable {
+    let generatedAt: String
+    let onThisDay: [PostSummary]
+    let thisMonth: [PostSummary]
+    let years: [MemoryYearSummary]
+
+    var itemCount: Int { onThisDay.count + thisMonth.count + years.count }
+}
+
+struct MemoryYearSummary: Decodable, Identifiable {
+    let year: Int
+    let postCount: Int
+    let placeCount: Int
+    let cities: [String]
+    let coverPost: PostSummary?
+    var id: Int { year }
 }
 
 struct PlaceTimelineStats: Decodable {
@@ -230,7 +288,11 @@ struct PlaceTimelineYear: Decodable, Identifiable {
     var id: Int { year }
 }
 
-struct PlaceCollectionResult: Decodable { let collected: Bool }
+struct PlaceCollectionResult: Decodable {
+    let type: String
+    let active: Bool
+    let collected: Bool
+}
 struct DeletedPostResult: Decodable { let deleted: Bool }
 
 struct MapClusterCollection: Decodable {
@@ -343,8 +405,20 @@ actor APIClient {
         )
     }
 
-    func publicFeed(token: String? = nil) async throws -> [PostSummary] {
-        var request = URLRequest(url: baseURL.appendingPathComponent("posts/feed"))
+    func publicFeed(
+        token: String? = nil,
+        sessionId: UUID? = nil,
+        latitude: Double? = nil,
+        longitude: Double? = nil,
+        limit: Int = 20
+    ) async throws -> [PostSummary] {
+        var components = URLComponents(url: baseURL.appendingPathComponent("posts/feed"), resolvingAgainstBaseURL: false)!
+        var queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        if let sessionId { queryItems.append(.init(name: "sessionId", value: sessionId.uuidString)) }
+        if let latitude { queryItems.append(.init(name: "latitude", value: String(latitude))) }
+        if let longitude { queryItems.append(.init(name: "longitude", value: String(longitude))) }
+        components.queryItems = queryItems
+        var request = URLRequest(url: components.url!)
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         return try await self.request(request, as: PostCollection.self).items
     }
@@ -474,18 +548,48 @@ actor APIClient {
         return try await self.request(request, as: PlaceTimeline.self)
     }
 
-    func togglePlaceCollection(token: String, placeId: UUID) async throws -> Bool {
-        try await authorizedRequest(
-            path: "places/\(placeId.uuidString)/collection",
-            token: token,
-            method: "POST",
-            as: PlaceCollectionResult.self
-        ).collected
+    func togglePlaceCollection(token: String, placeId: UUID, type: String = "favorite") async throws -> Bool {
+        var components = URLComponents(
+            url: baseURL.appendingPathComponent("places/\(placeId.uuidString)/collection"),
+            resolvingAgainstBaseURL: false
+        )!
+        components.queryItems = [URLQueryItem(name: "type", value: type)]
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return try await self.request(request, as: PlaceCollectionResult.self).active
     }
 
-    func trackFeedEvent(token: String, postId: UUID, eventType: String, durationMs: Int? = nil) async throws {
+    func placeLibrary(token: String) async throws -> PlaceLibrary {
+        try await authorizedRequest(path: "places/me/library", token: token, as: PlaceLibrary.self)
+    }
+
+    func memoryDigest(token: String) async throws -> MemoryDigest {
+        try await authorizedRequest(path: "places/me/memories", token: token, as: MemoryDigest.self)
+    }
+
+    func trackFeedEvent(
+        token: String,
+        postId: UUID,
+        eventType: String,
+        durationMs: Int? = nil,
+        recommendation: PostRecommendation? = nil,
+        watchTimeMs: Int? = nil,
+        mediaDurationMs: Int? = nil,
+        watchRatio: Double? = nil,
+        metadata: [String: Any]? = nil
+    ) async throws {
         var body: [String: Any] = ["eventType": eventType]
         if let durationMs { body["durationMs"] = durationMs }
+        if let recommendation {
+            body["sessionId"] = recommendation.sessionId.uuidString
+            body["recommendationId"] = recommendation.recommendationId.uuidString
+            body["feedPosition"] = recommendation.position
+        }
+        if let watchTimeMs { body["watchTimeMs"] = watchTimeMs }
+        if let mediaDurationMs { body["mediaDurationMs"] = mediaDurationMs }
+        if let watchRatio { body["watchRatio"] = watchRatio }
+        if let metadata { body["metadata"] = metadata }
         _ = try await authorizedAnyJSONRequest(
             path: "posts/\(postId.uuidString)/events",
             token: token,
@@ -636,6 +740,7 @@ actor APIClient {
 
     func createPost(
         token: String,
+        publishRequestId: UUID,
         mediaData: Data,
         mimeType: String,
         fileName: String,
@@ -653,6 +758,7 @@ actor APIClient {
     ) async throws -> PostSummary {
         let boundary = "HereBoundary-\(UUID().uuidString)"
         var body = Data()
+        body.appendFormField("publishRequestId", value: publishRequestId.uuidString, boundary: boundary)
         body.appendFormField("type", value: mediaType, boundary: boundary)
         body.appendFormField("contentType", value: contentType, boundary: boundary)
         body.appendFormField("placeId", value: placeId.uuidString, boundary: boundary)
@@ -885,16 +991,22 @@ actor APIClient {
         if path.contains("/places/") && path.hasSuffix("/timeline") {
             if ProcessInfo.processInfo.environment["HERE_QA_EMPTY_PLACE"] == "1" {
                 let timeline = """
-                {"place":\(place),"stats":{"postCount":0,"collectionCount":0,"hiddenCount":0},"collected":false,"buckets":{"today":0,"week":0,"month":0,"year":0,"all":0,"years":[]},"latest":[],"hot":[],"mine":[],"publicHistory":[]}
+                {"place":\(place),"stats":{"postCount":0,"collectionCount":0,"hiddenCount":0},"collected":false,"relationships":{"favorite":false,"wantToGo":false,"visited":false,"visitedManually":false},"buckets":{"today":0,"week":0,"month":0,"year":0,"all":0,"years":[]},"latest":[],"hot":[],"mine":[],"publicHistory":[]}
                 """
                 return Data(timeline.utf8)
             }
             let timeline = """
-            {"place":\(place),"stats":{"postCount":1,"collectionCount":2,"hiddenCount":1},"collected":false,"buckets":{"today":1,"week":1,"month":1,"year":1,"all":1,"years":[{"year":2026,"count":1}]},"latest":[\(post)],"hot":[\(post)],"mine":[\(post)],"publicHistory":[\(post)]}
+            {"place":\(place),"stats":{"postCount":1,"collectionCount":2,"hiddenCount":1},"collected":false,"relationships":{"favorite":false,"wantToGo":true,"visited":true,"visitedManually":false},"buckets":{"today":1,"week":1,"month":1,"year":1,"all":1,"years":[{"year":2026,"count":1}]},"latest":[\(post)],"hot":[\(post)],"mine":[\(post)],"publicHistory":[\(post)]}
             """
             return Data(timeline.utf8)
         }
-        if path.contains("/places/") && path.hasSuffix("/collection") { return Data(#"{"collected":true}"#.utf8) }
+        if path.hasSuffix("/places/me/library") {
+            return Data("{\"items\":[{\"place\":\(place),\"states\":{\"favorite\":true,\"wantToGo\":false,\"visited\":true},\"lastVisitedAt\":\"2026-06-29T10:00:00.000Z\",\"postCount\":1}],\"counts\":{\"visited\":1,\"favorites\":1,\"wantToGo\":0}}".utf8)
+        }
+        if path.hasSuffix("/places/me/memories") {
+            return Data("{\"generatedAt\":\"2026-10-24T10:00:00.000Z\",\"onThisDay\":[\(post)],\"thisMonth\":[\(post)],\"years\":[{\"year\":2026,\"postCount\":1,\"placeCount\":1,\"cities\":[\"广州市\"],\"coverPost\":\(post)}]}".utf8)
+        }
+        if path.contains("/places/") && path.hasSuffix("/collection") { return Data(#"{"type":"favorite","active":true,"collected":true}"#.utf8) }
         if path.hasSuffix("/users/me/stats") { return Data(#"{"followers":9,"following":9,"mutuals":8,"likes":2337,"posts":35}"#.utf8) }
         if path.hasSuffix("/users/me/following") { return Data(#"{"items":[]}"#.utf8) }
         return nil

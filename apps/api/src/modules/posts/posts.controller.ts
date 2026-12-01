@@ -3,16 +3,19 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   Query,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
@@ -20,6 +23,7 @@ import { SafeUser } from '../users/users.service';
 import { CreatePostDto } from './dto/create-post.dto';
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { FeedEventDto } from './dto/feed-event.dto';
+import { FeedQueryDto } from './dto/feed-query.dto';
 import { MapClustersDto } from './dto/map-clusters.dto';
 import { NearbyPostsDto } from './dto/nearby-posts.dto';
 import { PlacePostsDto } from './dto/place-posts.dto';
@@ -31,10 +35,21 @@ import { PostsService } from './posts.service';
 export class PostsController {
   constructor(private readonly postsService: PostsService) {}
 
+  @Get('media/:id/:ticket/:file')
+  media(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('ticket') ticket: string,
+    @Param('file') file: string,
+    @Headers('range') range: string | undefined,
+    @Res() response: Response
+  ) {
+    return this.postsService.serveMedia(id, ticket, file, range, response);
+  }
+
   @Get('feed')
   @UseGuards(OptionalJwtAuthGuard)
-  feed(@CurrentUser() user?: SafeUser) {
-    return this.postsService.publicFeed(user?.id);
+  feed(@Query() query: FeedQueryDto, @CurrentUser() user?: SafeUser) {
+    return this.postsService.publicFeed(query, user?.id);
   }
 
   @Get('nearby')

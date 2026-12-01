@@ -13,6 +13,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { randomInt } from 'node:crypto';
 import { MediaStorageService } from '../media/media-storage.service';
+import { publicPost } from '../posts/public-post';
 
 export type SafeUser = {
   id: string;
@@ -244,7 +245,7 @@ export class UsersService {
         }
       })
     ]);
-    return { user, stats, isFollowing: Boolean(relation), posts };
+    return { user, stats, isFollowing: Boolean(relation), posts: posts.map((post) => publicPost(post, viewerId)) };
   }
 
   async deleteAccount(userId: string) {

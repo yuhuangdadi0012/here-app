@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import type { Response } from 'express';
 import {
   FeedEventType,
   LocationVisibilityMode,
@@ -14,16 +16,20 @@ import {
 import { randomUUID } from 'node:crypto';
 import { compare, hash } from 'bcrypt';
 import { extname } from 'node:path';
+import { MEDIA_AUDIENCE } from '../media/media-links.interceptor';
 import { MediaProcessingService } from '../media/media-processing.service';
 import { MediaStorageService } from '../media/media-storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RecommendationService } from '../recommendation/recommendation.service';
 import { SafetyService } from '../safety/safety.service';
 import { CreatePostDto } from './dto/create-post.dto';
 import { FeedEventDto } from './dto/feed-event.dto';
+import { FeedQueryDto } from './dto/feed-query.dto';
 import { MapClustersDto } from './dto/map-clusters.dto';
 import { PlacePostsDto } from './dto/place-posts.dto';
 import { UpdatePostPrivacyDto } from './dto/update-post-privacy.dto';
+import { publicPost } from './public-post';
 
 const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/heic', 'image/heif', 'image/webp']);
 const VIDEO_MIME_TYPES = new Set(['video/mp4', 'video/quicktime', 'video/x-m4v']);
@@ -33,7 +39,7 @@ const postInclude = {
   place: { select: { id: true, name: true, province: true, city: true, district: true } },
   mediaAssets: {
     where: { status: MediaStatus.ready },
-    select: { id: true, mediaType: true, originalUrl: true, thumbnailUrl: true, hlsUrl: true, status: true }
+    select: { id: true, mediaType: true, originalUrl: true, thumbnailUrl: true, hlsUrl: true, duration: true, status: true }
   }
 } satisfies Prisma.PostInclude;
 
@@ -44,19 +50,53 @@ export class PostsService {
     private readonly storage: MediaStorageService,
     private readonly mediaProcessing: MediaProcessingService,
     private readonly notifications: NotificationsService,
-    private readonly safety: SafetyService
+    private readonly safety: SafetyService,
+    private readonly recommendation: RecommendationService,
+    private readonly jwt: JwtService
   ) {}
 
+  async serveMedia(id: string, ticket: string, file: string, range: string | undefined, response: Response) {
+    const claims = await this.jwt.verifyAsync<{ assetId: string; viewerId?: string; admin?: boolean; publicOnly?: boolean }>(
+      ticket, { audience: MEDIA_AUDIENCE }
+    ).catch(() => null);
+    if (!claims || claims.assetId !== id) throw new NotFoundException();
+    const asset = await this.prisma.mediaAsset.findUnique({
+      where: { id }, include: { post: { include: { user: { select: { status: true } } } } }
+    });
+    if (!asset || asset.post.status === PostStatus.deleted || asset.post.user.status !== 'active') {
+      throw new NotFoundException();
+    }
+    if (claims.publicOnly && (asset.post.status !== PostStatus.published || asset.post.visibility !== PostVisibility.public)) {
+      throw new NotFoundException();
+    }
+    if (claims.viewerId !== asset.userId && !(claims.admin && asset.post.status === PostStatus.pending_review)) {
+      await this.accessiblePost(asset.postId, claims.viewerId);
+    }
+    const source = file === 'original' ? asset.originalUrl
+      : file === 'cover.jpg' ? asset.thumbnailUrl
+      : file === 'index.m3u8' ? asset.hlsUrl
+      : /^segment-\d+\.ts$/.test(file) && asset.hlsUrl ? asset.hlsUrl.replace(/index\.m3u8$/, file)
+      : null;
+    if (!source) throw new NotFoundException();
+    return this.storage.sendMedia(source, range, response);
+  }
+
   async create(userId: string, dto: CreatePostDto, file?: Express.Multer.File) {
+    const requestKey = dto.publishRequestId
+      ? { userId_publishRequestId: { userId, publishRequestId: dto.publishRequestId } }
+      : undefined;
+    const existing = requestKey && await this.prisma.post.findUnique({ where: requestKey, include: postInclude });
+    if (existing) {
+      if (existing.status === PostStatus.deleted) throw new NotFoundException('Post was deleted');
+      await this.enqueuePostVideo(existing.id);
+      return publicPost(existing, userId);
+    }
     if (!file) throw new BadRequestException('A photo or video is required');
     const isVideo = VIDEO_MIME_TYPES.has(file.mimetype);
     if (!IMAGE_MIME_TYPES.has(file.mimetype) && !isVideo) throw new BadRequestException('Unsupported media format');
 
     const place = await this.prisma.place.findUnique({ where: { id: dto.placeId } });
     if (!place) throw new NotFoundException('Place not found');
-    const extension = this.safeExtension(file);
-    const key = `originals/${userId}/${randomUUID()}${extension}`;
-    const stored = await this.storage.storeBuffer(key, file.buffer, file.mimetype);
     const isPrivate = dto.visibility === PostVisibility.private;
     if (dto.visibility === PostVisibility.answer_required && (!dto.accessQuestion || !dto.accessAnswer)) {
       throw new BadRequestException('A question and answer are required');
@@ -64,10 +104,14 @@ export class PostsService {
     if (dto.visibility === PostVisibility.selected_friends && !dto.selectedViewerIds?.length) {
       throw new BadRequestException('Select at least one viewer');
     }
+    const extension = this.safeExtension(file);
+    const key = `originals/${userId}/${randomUUID()}${extension}`;
+    const stored = await this.storage.storeBuffer(key, file.buffer, file.mimetype);
     const coordinates = this.publicCoordinatesForPlace(place, dto.locationVisibilityMode, isPrivate);
     const post = await this.prisma.post.create({
       data: {
         userId,
+        publishRequestId: dto.publishRequestId,
         type: isVideo ? PostType.video : PostType.photo,
         contentType: dto.contentType ?? PostContentType.daily,
         title: dto.title?.trim(),
@@ -100,12 +144,24 @@ export class PostsService {
           : undefined
       },
       include: postInclude
+    }).catch(async (error: unknown) => {
+      await this.storage.deleteObject(stored.key);
+      if (requestKey && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const duplicate = await this.prisma.post.findUnique({ where: requestKey, include: postInclude });
+        if (duplicate && duplicate.status !== PostStatus.deleted) return duplicate;
+      }
+      throw error;
     });
-    if (isVideo) {
-      const asset = await this.prisma.mediaAsset.findFirstOrThrow({ where: { postId: post.id } });
-      await this.mediaProcessing.enqueue({ assetId: asset.id, originalUrl: stored.url });
-    }
-    return post;
+    await this.enqueuePostVideo(post.id);
+    return publicPost(post, userId);
+  }
+
+  private async enqueuePostVideo(postId: string) {
+    const asset = await this.prisma.mediaAsset.findFirst({
+      where: { postId, mediaType: MediaType.video, status: MediaStatus.processing },
+      select: { id: true, originalUrl: true }
+    });
+    if (asset?.originalUrl) await this.mediaProcessing.enqueue({ assetId: asset.id, originalUrl: asset.originalUrl });
   }
 
   async mine(userId: string) {
@@ -118,24 +174,8 @@ export class PostsService {
     return { items };
   }
 
-  async publicFeed(viewerId?: string) {
-    const blockedIds = viewerId ? await this.safety.blockedIds(viewerId) : [];
-    const candidates = await this.prisma.post.findMany({
-      where: {
-        status: PostStatus.published,
-        visibility: PostVisibility.public,
-        userId: blockedIds.length ? { notIn: blockedIds } : undefined,
-        user: { status: 'active' }
-      },
-      orderBy: { publishedAt: 'desc' },
-      take: 150,
-      include: postInclude
-    });
-    const now = Date.now();
-    const items = candidates
-      .sort((left, right) => this.recommendationScore(right, now) - this.recommendationScore(left, now))
-      .slice(0, 60);
-    return { items: await this.withLikedState(items, viewerId) };
+  async publicFeed(query: FeedQueryDto, viewerId?: string) {
+    return this.recommendation.feed(viewerId, query);
   }
 
   async nearby(
@@ -146,12 +186,32 @@ export class PostsService {
     sort: 'latest' | 'hot' | 'history',
     viewerId?: string
   ) {
+    const blockedIds = viewerId ? await this.safety.blockedIds(viewerId) : [];
     const shotAfter = this.shotAfter(timeRange);
+    const point = Prisma.sql`ST_SetSRID(ST_MakePoint(p.longitude::double precision, p.latitude::double precision), 4326)::geography`;
+    const origin = Prisma.sql`ST_SetSRID(ST_MakePoint(${longitude}, ${latitude}), 4326)::geography`;
+    const ordering = sort === 'history' ? Prisma.sql`p.shot_at ASC NULLS LAST`
+      : sort === 'hot' ? Prisma.sql`p.like_count DESC, p.comment_count DESC, p.published_at DESC`
+      : Prisma.sql`p.published_at DESC`;
+    const nearbyIds = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT p.id
+      FROM posts p JOIN users u ON u.id = p.user_id
+      WHERE p.status = 'published' AND p.visibility = 'public'
+        AND NOT p.is_sensitive_location AND u.status = 'active' AND u.allow_nearby_discovery
+        AND p.latitude IS NOT NULL AND p.longitude IS NOT NULL
+        ${shotAfter ? Prisma.sql`AND p.shot_at >= ${shotAfter}` : Prisma.empty}
+        ${blockedIds.length ? Prisma.sql`AND p.user_id::text NOT IN (${Prisma.join(blockedIds)})` : Prisma.empty}
+        AND ST_DWithin(${point}, ${origin}, ${radiusKm * 1000}, false)
+      ORDER BY ${ordering}, p.id
+      LIMIT 300
+    `;
     const candidates = await this.prisma.post.findMany({
       where: {
+        id: { in: nearbyIds.map(({ id }) => id) },
         status: PostStatus.published,
         visibility: PostVisibility.public,
         isSensitiveLocation: false,
+        userId: blockedIds.length ? { notIn: blockedIds } : undefined,
         shotAt: shotAfter ? { gte: shotAfter } : undefined,
         user: { status: 'active', allowNearbyDiscovery: true },
         latitude: { not: null },
@@ -175,71 +235,72 @@ export class PostsService {
       .filter(({ distanceMeters }) => distanceMeters <= radiusKm * 1000)
       .sort((left, right) => this.sortNearby(left, right, preferenceTerms, radiusKm, sort))
       .slice(0, 100);
-    return { items: await this.withLikedState(items, viewerId) };
+    return { items: await this.withLikedState(items.map((post) => publicPost(post, viewerId)), viewerId) };
   }
 
   async mapClusters(dto: MapClustersDto, viewerId?: string) {
+    const blockedIds = viewerId ? await this.safety.blockedIds(viewerId) : [];
     const shotAfter = this.shotAfter(dto.timeRange);
     const north = Math.max(dto.north, dto.south);
     const south = Math.min(dto.north, dto.south);
-    const east = Math.max(dto.east, dto.west);
-    const west = Math.min(dto.east, dto.west);
-    const contentType = dto.contentType === 'all' ? undefined : dto.contentType as PostContentType;
-    const mediaType = dto.mediaType === 'all' ? undefined : dto.mediaType === 'video' ? MediaType.video : MediaType.image;
-    const orderBy: Prisma.PostOrderByWithRelationInput[] = dto.sort === 'hot'
-      ? [{ likeCount: 'desc' }, { commentCount: 'desc' }, { publishedAt: 'desc' }]
-      : dto.sort === 'history'
-        ? [{ shotAt: 'asc' }, { publishedAt: 'asc' }]
-        : [{ publishedAt: 'desc' }];
-
-    const posts = await this.prisma.post.findMany({
-      where: {
-        status: PostStatus.published,
-        visibility: PostVisibility.public,
-        isSensitiveLocation: false,
-        contentType,
-        shotAt: shotAfter ? { gte: shotAfter } : undefined,
-        latitude: { gte: south, lte: north },
-        longitude: { gte: west, lte: east },
-        mediaAssets: mediaType ? { some: { mediaType, status: MediaStatus.ready } } : undefined,
-        user: { status: 'active', allowNearbyDiscovery: true }
-      },
-      orderBy,
-      take: 800,
-      include: postInclude
-    });
-
     const cellSize = this.gridSizeForZoom(dto.zoom);
-    const grouped = new Map<string, typeof posts>();
-    for (const post of posts) {
-      if (post.latitude == null || post.longitude == null) continue;
-      const row = Math.floor(Number(post.latitude) / cellSize);
-      const column = Math.floor(Number(post.longitude) / cellSize);
-      const key = `z${Math.round(dto.zoom)}:${row}:${column}`;
-      grouped.set(key, [...(grouped.get(key) ?? []), post]);
-    }
-
-    const items = Array.from(grouped.entries()).map(([gridId, clusterPosts]) => {
-      const latitude = clusterPosts.reduce((sum, post) => sum + Number(post.latitude), 0) / clusterPosts.length;
-      const longitude = clusterPosts.reduce((sum, post) => sum + Number(post.longitude), 0) / clusterPosts.length;
-      const placeCounts = clusterPosts.reduce<Record<string, { count: number; place: NonNullable<(typeof clusterPosts)[number]['place']> }>>((counts, post) => {
-        if (!post.place) return counts;
-        const existing = counts[post.place.id] ?? { count: 0, place: post.place };
-        counts[post.place.id] = { ...existing, count: existing.count + 1 };
-        return counts;
-      }, {});
-      const dominantPlace = Object.values(placeCounts).sort((left, right) => right.count - left.count)[0]?.place ?? null;
-      const previewPost = clusterPosts[0];
-      return {
-        gridId,
-        latitude,
-        longitude,
-        count: clusterPosts.length,
-        dominantPlace,
+    const longitude = dto.east < dto.west
+      ? Prisma.sql`(p.longitude >= ${dto.west} OR p.longitude <= ${dto.east})`
+      : Prisma.sql`p.longitude BETWEEN ${dto.west} AND ${dto.east}`;
+    const order = dto.sort === 'hot' ? Prisma.sql`p.like_count DESC, p.comment_count DESC, p.published_at DESC`
+      : dto.sort === 'history' ? Prisma.sql`p.shot_at ASC NULLS LAST` : Prisma.sql`p.published_at DESC`;
+    const clusters = await this.prisma.$queryRaw<{
+      row: number; col: number; latitude: number; longitude: number; count: number; previewId: string; placeId: string | null;
+    }[]>`
+      WITH points AS (
+        SELECT p.id, p.latitude, p.longitude,
+          CASE WHEN p.location_visibility_mode = 'precise' THEN p.place_id::text END AS place_id,
+          floor(p.latitude::double precision / ${cellSize})::int AS row,
+          floor(p.longitude::double precision / ${cellSize})::int AS col,
+          row_number() OVER (
+            PARTITION BY floor(p.latitude::double precision / ${cellSize}), floor(p.longitude::double precision / ${cellSize})
+            ORDER BY ${order}, p.id
+          ) AS rank
+        FROM posts p JOIN users u ON u.id = p.user_id
+        WHERE p.status = 'published' AND p.visibility = 'public'
+          AND NOT p.is_sensitive_location AND u.status = 'active' AND u.allow_nearby_discovery
+          AND p.latitude BETWEEN ${south} AND ${north} AND ${longitude}
+          ${shotAfter ? Prisma.sql`AND p.shot_at >= ${shotAfter}` : Prisma.empty}
+          ${blockedIds.length ? Prisma.sql`AND p.user_id::text NOT IN (${Prisma.join(blockedIds)})` : Prisma.empty}
+          ${dto.contentType !== 'all' ? Prisma.sql`AND p.content_type::text = ${dto.contentType}` : Prisma.empty}
+          ${dto.mediaType !== 'all' ? Prisma.sql`AND EXISTS (
+            SELECT 1 FROM media_assets m WHERE m.post_id = p.id AND m.status = 'ready' AND m.media_type::text = ${dto.mediaType}
+          )` : Prisma.empty}
+      )
+      SELECT row, col, avg(latitude)::double precision AS latitude, avg(longitude)::double precision AS longitude,
+        count(*)::int AS count, max(id::text) FILTER (WHERE rank = 1) AS "previewId",
+        mode() WITHIN GROUP (ORDER BY place_id) AS "placeId"
+      FROM points GROUP BY row, col ORDER BY count DESC, row, col LIMIT 180
+    `;
+    const [posts, places] = await Promise.all([
+      this.prisma.post.findMany({
+        where: { id: { in: clusters.map(({ previewId }) => previewId) }, status: PostStatus.published,
+          visibility: PostVisibility.public, isSensitiveLocation: false, user: { status: 'active', allowNearbyDiscovery: true } },
+        include: postInclude
+      }),
+      this.prisma.place.findMany({
+        where: { id: { in: clusters.flatMap(({ placeId }) => placeId ? [placeId] : []) }, isSensitive: false },
+        select: postInclude.place.select
+      })
+    ]);
+    const byPost = new Map(posts.map((post) => [post.id, post]));
+    const byPlace = new Map(places.map((place) => [place.id, place]));
+    const items = clusters.flatMap(({ row, col, latitude, longitude, count, previewId, placeId }) => {
+      const previewPost = byPost.get(previewId);
+      if (!previewPost) return [];
+      return [{
+        gridId: `z${Math.round(dto.zoom)}:${row}:${col}`,
+        latitude, longitude, count,
+        dominantPlace: placeId ? byPlace.get(placeId) ?? null : null,
         previewMedia: previewPost.mediaAssets[0] ?? null,
-        previewPost
-      };
-    }).sort((left, right) => right.count - left.count).slice(0, 180);
+        previewPost: publicPost(previewPost, viewerId)
+      }];
+    });
 
     return { items };
   }
@@ -247,9 +308,11 @@ export class PostsService {
   async placePosts(placeId: string, dto: PlacePostsDto, viewerId?: string) {
     const place = await this.prisma.place.findUnique({ where: { id: placeId } });
     if (!place) throw new NotFoundException('Place not found');
+    const blockedIds = viewerId ? await this.safety.blockedIds(viewerId) : [];
     const items = await this.prisma.post.findMany({
       where: {
         placeId,
+        userId: blockedIds.length ? { notIn: blockedIds } : undefined,
         status: PostStatus.published,
         shotAt: dto.from || dto.to ? {
           gte: dto.from ? new Date(dto.from) : undefined,
@@ -262,6 +325,7 @@ export class PostsService {
         ].filter(Boolean) as Prisma.PostWhereInput[] : undefined,
         AND: [
           this.visibleWhereForPlace(viewerId),
+          { OR: [{ locationVisibilityMode: LocationVisibilityMode.precise }, ...(viewerId ? [{ userId: viewerId }] : [])] },
           dto.sort === 'mine' && viewerId ? { userId: viewerId } : {}
         ]
       },
@@ -285,16 +349,21 @@ export class PostsService {
       const unlocked = post.visibility !== PostVisibility.answer_required
         || owner
         || (Array.isArray(post.accessGrants) && post.accessGrants.length > 0);
-      const { accessAnswerHash: _, accessGrants: __, allowedViewers: ___, ...safePost } = post;
+      const { accessGrants: _, allowedViewers: __, ...rest } = post;
+      const safePost = publicPost(rest, viewerId);
       return [{
         ...safePost,
         locked: !unlocked,
         description: unlocked ? safePost.description : null,
-        mediaAssets: unlocked ? safePost.mediaAssets : []
+        mediaAssets: unlocked ? safePost.mediaAssets : [],
+        latitude: unlocked ? safePost.latitude : null,
+        longitude: unlocked ? safePost.longitude : null,
+        geohash: unlocked ? safePost.geohash : null,
+        locationPrecision: unlocked ? safePost.locationPrecision : 0
       }];
     });
     return {
-      place,
+      place: this.publicPlace(place),
       items: await this.withLikedState(visibleItems, viewerId)
     };
   }
@@ -394,13 +463,13 @@ export class PostsService {
       take: 100,
       include: postInclude
     });
-    return { items: await this.withLikedState(items, userId) };
+    return { items: await this.withLikedState(items.map((post) => publicPost(post, userId)), userId) };
   }
 
   async toggleLike(userId: string, postId: string) {
     const post = await this.accessiblePost(postId, userId);
 
-    return this.prisma.$transaction(async (transaction) => {
+    const result = await this.prisma.$transaction(async (transaction) => {
       const existing = await transaction.postLike.findUnique({
         where: { userId_postId: { userId, postId } }
       });
@@ -429,6 +498,8 @@ export class PostsService {
       });
       return { liked: true, likeCount: updated.likeCount };
     });
+    await this.recommendation.invalidateProfile(userId);
+    return result;
   }
 
   async comments(postId: string, viewerId?: string) {
@@ -458,7 +529,7 @@ export class PostsService {
       const parent = await this.prisma.comment.findFirst({ where: { id: parentId, postId } });
       if (!parent) throw new BadRequestException('Reply target is not part of this post');
     }
-    return this.prisma.$transaction(async (transaction) => {
+    const result = await this.prisma.$transaction(async (transaction) => {
       const comment = await transaction.comment.create({
         data: { userId, postId, parentId, text: text.trim() },
         include: {
@@ -481,6 +552,8 @@ export class PostsService {
       });
       return { ...comment, liked: false };
     });
+    await this.recommendation.invalidateProfile(userId);
+    return result;
   }
 
   async toggleCommentLike(userId: string, commentId: string) {
@@ -515,30 +588,46 @@ export class PostsService {
       data: { shareCount: { increment: 1 } }
     });
     await this.prisma.feedEvent.create({ data: { userId, postId, eventType: FeedEventType.share } });
+    await this.recommendation.invalidateProfile(userId);
     return { shareCount: updated.shareCount };
   }
 
   async trackEvent(userId: string, postId: string, dto: FeedEventDto) {
     await this.accessiblePost(postId, userId);
+    const context = await this.recommendation.eventContext(userId, postId, dto.recommendationId, dto.sessionId);
+    const watchTimeMs = dto.watchTimeMs ?? dto.durationMs;
+    const watchRatio = dto.watchRatio ?? (watchTimeMs != null && dto.mediaDurationMs
+      ? Math.min(20, watchTimeMs / dto.mediaDurationMs)
+      : undefined);
     const event = await this.prisma.feedEvent.create({
       data: {
         userId,
         postId,
+        sessionId: context?.sessionId,
+        recommendationId: context?.recommendationId,
+        feedPosition: context?.position,
         eventType: dto.eventType,
         durationMs: dto.durationMs,
+        watchTimeMs,
+        mediaDurationMs: dto.mediaDurationMs,
+        watchRatio,
+        algorithmVersion: context?.algorithmVersion,
         metadata: dto.metadata as Prisma.InputJsonValue | undefined
       }
     });
     if (dto.eventType === FeedEventType.impression) {
       await this.prisma.post.update({ where: { id: postId }, data: { viewCount: { increment: 1 } } });
     }
+    await this.recommendation.invalidateProfile(userId);
     return { id: event.id };
   }
 
   private async accessiblePost(postId: string, viewerId?: string) {
+    const blockedIds = viewerId ? await this.safety.blockedIds(viewerId) : [];
     const post = await this.prisma.post.findFirst({
       where: {
         id: postId,
+        userId: blockedIds.length ? { notIn: blockedIds } : undefined,
         status: PostStatus.published,
         OR: viewerId ? [
           { visibility: PostVisibility.public },
@@ -707,9 +796,15 @@ export class PostsService {
     return { latitude: place.latitude, longitude: place.longitude, geohash: place.geohash, precision: 7 };
   }
 
-  private recommendationScore(post: { likeCount: number; commentCount: number; shareCount: number; publishedAt: Date | null }, now: number) {
-    const ageHours = Math.max(0, now - (post.publishedAt?.getTime() ?? now)) / 3_600_000;
-    return post.likeCount * 2 + post.commentCount * 3 + post.shareCount * 4 - ageHours * 0.18;
+  private publicPlace<T extends { isSensitive: boolean; address: string | null; latitude: Prisma.Decimal; longitude: Prisma.Decimal; geohash: string }>(place: T) {
+    if (!place.isSensitive) return place;
+    return {
+      ...place,
+      address: null,
+      latitude: Number(Number(place.latitude).toFixed(2)),
+      longitude: Number(Number(place.longitude).toFixed(2)),
+      geohash: null
+    };
   }
 
   private distanceKm(fromLatitude: number, fromLongitude: number, toLatitude: number, toLongitude: number) {

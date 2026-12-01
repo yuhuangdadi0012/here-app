@@ -28,6 +28,7 @@ struct PublishView: View {
     @State private var isPanelExpanded = false
     @State private var isSearching = false
     @State private var isPublishing = false
+    @State private var publishRequestId = UUID()
     @State private var uploadProgress = 0.0
     @State private var uploadPhase = "准备上传"
     @State private var lastUploadError: String?
@@ -458,7 +459,7 @@ struct PublishView: View {
     }
 
     private func publish() async {
-        guard let token = session.accessToken, let mediaData else { return }
+        guard !isPublishing, let token = session.accessToken, let mediaData else { return }
         isPublishing = true
         lastUploadError = nil
         uploadProgress = 0.03
@@ -469,6 +470,7 @@ struct PublishView: View {
             uploadPhase = mediaKind == .video ? "正在上传视频，完成后会自动处理封面" : "正在上传照片"
             let post = try await APIClient.shared.createPost(
                 token: token,
+                publishRequestId: publishRequestId,
                 mediaData: mediaData,
                 mimeType: mediaKind == .video ? "video/mp4" : "image/jpeg",
                 fileName: mediaKind == .video ? "here-moment.mp4" : "here-memory.jpg",
@@ -509,6 +511,7 @@ struct PublishView: View {
     }
 
     private func resetForm() {
+        publishRequestId = UUID()
         selectedMedia = nil
         mediaData = nil
         mediaKind = .photo

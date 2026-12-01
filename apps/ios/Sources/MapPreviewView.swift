@@ -16,6 +16,8 @@ struct MapPreviewView: View {
     @State private var posts: [PostSummary] = []
     @State private var clusters: [MapClusterSummary] = []
     @State private var places: [Place] = []
+    @State private var placeLibrary: PlaceLibrary?
+    @State private var mapScope = MapScope.discover
     @State private var searchText = ""
     @State private var selectedPost: PostSummary?
     @State private var selectedLocation: LocationSelection?
@@ -37,6 +39,7 @@ struct MapPreviewView: View {
                 styledMap
                 VStack {
                     mapStatusCard
+                    mapScopePicker
                     Spacer()
                 }
                 .padding(.top, 8)
@@ -63,6 +66,7 @@ struct MapPreviewView: View {
                 locationManager.requestLocation()
                 await loadNearby(latitude: 31.2304, longitude: 121.4737)
                 await loadMapClusters()
+                await loadPlaceLibrary()
 #if DEBUG
                 if let qaQuery = ProcessInfo.processInfo.environment["HERE_QA_PLACE_QUERY"],
                    let results = try? await APIClient.shared.searchPlaces(query: qaQuery),
@@ -92,7 +96,16 @@ struct MapPreviewView: View {
             .onChange(of: radiusKm) { _, _ in Task { await reloadNearby(); scheduleClusterLoad(delay: .milliseconds(120)) } }
             .onChange(of: timeRange) { _, _ in Task { await reloadNearby(); scheduleClusterLoad(delay: .milliseconds(120)) } }
             .onChange(of: sort) { _, _ in Task { await reloadNearby(); scheduleClusterLoad(delay: .milliseconds(120)) } }
-            .onChange(of: events.contentRevision) { _, _ in Task { await reloadNearby(); scheduleClusterLoad(delay: .milliseconds(120)) } }
+            .onChange(of: mapScope) { _, scope in
+                if scope != .discover { fitLibraryPlaces() }
+            }
+            .onChange(of: events.contentRevision) { _, _ in
+                Task {
+                    await reloadNearby()
+                    await loadPlaceLibrary()
+                    scheduleClusterLoad(delay: .milliseconds(120))
+                }
+            }
             .fullScreenCover(item: $selectedPost) { post in
                 PostDetailView(post: post).environmentObject(session)
             }
@@ -114,22 +127,37 @@ struct MapPreviewView: View {
     private var contentMap: some View {
         Map(position: $cameraPosition) {
             UserAnnotation()
-            ForEach(clusters) { cluster in
-                Annotation(cluster.title, coordinate: cluster.coordinate, anchor: .bottom) {
-                    Button {
-                        if let post = cluster.previewPost, cluster.count == 1 {
-                            selectedPost = post
-                        } else {
-                            focus(on: cluster)
+            if mapScope == .discover {
+                ForEach(clusters) { cluster in
+                    Annotation(cluster.title, coordinate: cluster.coordinate, anchor: .bottom) {
+                        Button {
+                            if let post = cluster.previewPost, cluster.count == 1 {
+                                selectedPost = post
+                            } else {
+                                focus(on: cluster)
+                            }
+                        } label: {
+                            if let post = cluster.previewPost, cluster.count == 1 {
+                                postMarker(post)
+                            } else {
+                                clusterMarker(cluster)
+                            }
                         }
-                    } label: {
-                        if let post = cluster.previewPost, cluster.count == 1 {
-                            postMarker(post)
-                        } else {
-                            clusterMarker(cluster)
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else {
+                ForEach(scopedLibraryEntries) { entry in
+                    if let lat = entry.place.latitude?.value, let lon = entry.place.longitude?.value {
+                        Annotation(entry.place.name, coordinate: .init(latitude: lat, longitude: lon), anchor: .bottom) {
+                            Button {
+                                selectedLocation = LocationSelection(place: entry.place, posts: posts)
+                            } label: {
+                                libraryMarker(entry)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .buttonStyle(.plain)
                 }
             }
             ForEach(places) { place in
@@ -190,7 +218,35 @@ struct MapPreviewView: View {
         .accessibilityLabel("\(locationManager.locationName) \(locationStatusText)")
     }
 
+    private var mapScopePicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(MapScope.allCases) { scope in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            mapScope = scope
+                        }
+                    } label: {
+                        Label(scopeTitle(scope), systemImage: scope.icon)
+                            .font(.caption.bold())
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .frame(height: 34)
+                            .background(mapScope == scope ? Color.teal : Color(.systemBackground).opacity(0.82), in: Capsule())
+                            .foregroundStyle(mapScope == scope ? .white : .primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .accessibilityIdentifier("map.scope.picker")
+    }
+
     private var locationStatusText: String {
+        if mapScope != .discover {
+            return "这是你的私人地点库，不会因地图展示而对外公开。"
+        }
         if let message = locationManager.locationErrorMessage { return message }
         if locationManager.authorizationStatus == .notDetermined {
             return "允许定位后会展示附近公开内容；Here 不会默认公开你的精准位置。"
@@ -201,7 +257,16 @@ struct MapPreviewView: View {
         return "正在按你选择的距离展示附近公开照片和视频。"
     }
 
+    @ViewBuilder
     private var nearbyPanel: some View {
+        if mapScope == .discover {
+            discoverPanel
+        } else {
+            privateLibraryPanel
+        }
+    }
+
+    private var discoverPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -213,35 +278,39 @@ struct MapPreviewView: View {
                 Spacer()
                 if isLoading { ProgressView() }
             }
-            HStack(spacing: 8) {
-                Menu {
-                    Button("100 米") { radiusKm = 0.1 }
-                    Button("500 米") { radiusKm = 0.5 }
-                    Button("1 公里") { radiusKm = 1 }
-                    Button("5 公里") { radiusKm = 5 }
-                    Button("10 公里") { radiusKm = 10 }
-                } label: {
-                    Label(radiusTitle, systemImage: "location.circle.fill")
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.teal.opacity(0.18), in: Capsule())
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Menu {
+                        Button("100 米") { radiusKm = 0.1 }
+                        Button("500 米") { radiusKm = 0.5 }
+                        Button("1 公里") { radiusKm = 1 }
+                        Button("5 公里") { radiusKm = 5 }
+                        Button("10 公里") { radiusKm = 10 }
+                    } label: {
+                        Label(radiusTitle, systemImage: "location.circle.fill")
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.teal.opacity(0.18), in: Capsule())
+                    }
+                    mapFilter("今天", value: "today")
+                    mapFilter("本周", value: "week")
+                    mapFilter("本月", value: "month")
+                    mapFilter("全部历史", value: "all")
+                    Menu {
+                        Button("最新") { sort = "latest" }
+                        Button("热门") { sort = "hot" }
+                        Button("历史") { sort = "history" }
+                    } label: {
+                        Label(sortTitle, systemImage: "arrow.up.arrow.down")
+                            .lineLimit(1)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.18), in: Capsule())
+                    }
                 }
-                mapFilter("今天", value: "today")
-                mapFilter("本周", value: "week")
-                mapFilter("本月", value: "month")
-                mapFilter("全部历史", value: "all")
-                Menu {
-                    Button("最新") { sort = "latest" }
-                    Button("热门") { sort = "hot" }
-                    Button("历史") { sort = "history" }
-                } label: {
-                    Label(sortTitle, systemImage: "arrow.up.arrow.down")
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.white.opacity(0.18), in: Capsule())
-                }
+                .font(.caption.bold())
             }
-            .font(.caption.bold())
 
             if let errorMessage {
                 Text(errorMessage).font(.caption).foregroundStyle(.red)
@@ -284,6 +353,75 @@ struct MapPreviewView: View {
         .accessibilityIdentifier("map.nearby.panel")
     }
 
+    private var privateLibraryPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(mapScope.title)
+                        .font(.headline)
+                    Text("仅你可见，打开地点可继续整理状态")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("\(scopedLibraryEntries.count)")
+                    .font(.title3.bold())
+                    .foregroundStyle(.teal)
+            }
+
+            if session.accessToken == nil {
+                Label("登录后查看你的私人地点库", systemImage: "person.crop.circle.badge.exclamationmark")
+                    .foregroundStyle(.secondary)
+            } else if scopedLibraryEntries.isEmpty {
+                ContentUnavailableView(
+                    mapScope.emptyTitle,
+                    systemImage: mapScope.icon,
+                    description: Text("在地点详情中设置“\(mapScope.actionTitle)”后，它会出现在这里。")
+                )
+                .frame(maxWidth: .infinity, minHeight: 96)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(scopedLibraryEntries) { entry in
+                            Button {
+                                selectedLocation = LocationSelection(place: entry.place, posts: posts)
+                                focus(on: entry.place)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack {
+                                        Image(systemName: mapScope.icon)
+                                            .foregroundStyle(.teal)
+                                        Spacer()
+                                        if entry.postCount > 0 {
+                                            Text("\(entry.postCount) 段")
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Text(entry.place.name)
+                                        .font(.subheadline.bold())
+                                        .lineLimit(1)
+                                    Text(entry.place.city ?? entry.place.address ?? "已保存地点")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(width: 150, alignment: .leading)
+                                .padding(10)
+                                .background(Color.white.opacity(0.74), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(12)
+        .accessibilityIdentifier("map.library.panel")
+    }
+
     @MainActor
     private func loadNearby(latitude: Double, longitude: Double) async {
         isLoading = true
@@ -307,17 +445,36 @@ struct MapPreviewView: View {
 
     @MainActor
     private func loadMapClusters() async {
+        let halfLongitude = visibleRegion.span.longitudeDelta / 2
+        func wrapLongitude(_ value: Double) -> Double {
+            if value > 180 { return value - 360 }
+            if value < -180 { return value + 360 }
+            return value
+        }
         do {
             clusters = try await APIClient.shared.mapClusters(
-                north: visibleRegion.center.latitude + visibleRegion.span.latitudeDelta / 2,
-                south: visibleRegion.center.latitude - visibleRegion.span.latitudeDelta / 2,
-                east: visibleRegion.center.longitude + visibleRegion.span.longitudeDelta / 2,
-                west: visibleRegion.center.longitude - visibleRegion.span.longitudeDelta / 2,
+                north: min(90, visibleRegion.center.latitude + visibleRegion.span.latitudeDelta / 2),
+                south: max(-90, visibleRegion.center.latitude - visibleRegion.span.latitudeDelta / 2),
+                east: halfLongitude >= 180 ? 180 : wrapLongitude(visibleRegion.center.longitude + halfLongitude),
+                west: halfLongitude >= 180 ? -180 : wrapLongitude(visibleRegion.center.longitude - halfLongitude),
                 zoom: estimatedZoom,
                 timeRange: timeRange,
                 sort: sort,
                 token: session.accessToken
             )
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadPlaceLibrary() async {
+        guard let token = session.accessToken else {
+            placeLibrary = nil
+            return
+        }
+        do {
+            placeLibrary = try await APIClient.shared.placeLibrary(token: token)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -356,8 +513,36 @@ struct MapPreviewView: View {
         }
     }
 
+    private var scopedLibraryEntries: [PlaceLibraryItem] {
+        let items = placeLibrary?.items ?? []
+        switch mapScope {
+        case .discover:
+            return []
+        case .visited:
+            return items.filter(\.states.visited)
+        case .favorites:
+            return items.filter(\.states.favorite)
+        case .wantToGo:
+            return items.filter(\.states.wantToGo)
+        }
+    }
+
+    private func scopeTitle(_ scope: MapScope) -> String {
+        guard scope != .discover else { return scope.title }
+        let counts = placeLibrary?.counts
+        let count: Int
+        switch scope {
+        case .discover: count = 0
+        case .visited: count = counts?.visited ?? 0
+        case .favorites: count = counts?.favorites ?? 0
+        case .wantToGo: count = counts?.wantToGo ?? 0
+        }
+        return count > 0 ? "\(scope.title) \(count)" : scope.title
+    }
+
     private func mapFilter(_ title: String, value: String) -> some View {
         Button(title) { timeRange = value }
+            .lineLimit(1)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(timeRange == value ? Color.teal.opacity(0.28) : Color.white.opacity(0.18), in: Capsule())
@@ -381,6 +566,28 @@ struct MapPreviewView: View {
             ),
             span: fittedSpan
         ))
+    }
+
+    private func fitLibraryPlaces() {
+        let coordinates = scopedLibraryEntries.compactMap { entry -> CLLocationCoordinate2D? in
+            guard let latitude = entry.place.latitude?.value,
+                  let longitude = entry.place.longitude?.value else { return nil }
+            return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        }
+        guard !coordinates.isEmpty else { return }
+        let latitudes = coordinates.map(\.latitude)
+        let longitudes = coordinates.map(\.longitude)
+        let latitudeSpan = max(0.16, ((latitudes.max() ?? 0) - (latitudes.min() ?? 0)) * 1.5)
+        let longitudeSpan = max(0.16, ((longitudes.max() ?? 0) - (longitudes.min() ?? 0)) * 1.35)
+        cameraPosition = .region(
+            MKCoordinateRegion(
+                center: CLLocationCoordinate2D(
+                    latitude: ((latitudes.min() ?? 0) + (latitudes.max() ?? 0)) / 2,
+                    longitude: ((longitudes.min() ?? 0) + (longitudes.max() ?? 0)) / 2
+                ),
+                span: MKCoordinateSpan(latitudeDelta: latitudeSpan, longitudeDelta: longitudeSpan)
+            )
+        )
     }
 
     private func focus(on post: PostSummary) {
@@ -455,6 +662,69 @@ struct MapPreviewView: View {
                 .background(.ultraThinMaterial, in: Capsule())
         }
         .shadow(radius: 5, y: 3)
+    }
+
+    private func libraryMarker(_ entry: PlaceLibraryItem) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: mapScope.icon)
+                .font(.headline.bold())
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .background(Color.teal, in: Circle())
+                .overlay { Circle().stroke(.white, lineWidth: 3) }
+            Text(entry.place.name)
+                .font(.caption2.bold())
+                .lineLimit(1)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .shadow(radius: 4, y: 2)
+    }
+}
+
+private enum MapScope: String, CaseIterable, Identifiable {
+    case discover
+    case visited
+    case favorites
+    case wantToGo
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .discover: "发现"
+        case .visited: "去过"
+        case .favorites: "收藏"
+        case .wantToGo: "想去"
+        }
+    }
+
+    var actionTitle: String {
+        switch self {
+        case .discover: "发现"
+        case .visited: "去过"
+        case .favorites: "收藏"
+        case .wantToGo: "想去"
+        }
+    }
+
+    var emptyTitle: String {
+        switch self {
+        case .discover: "附近暂时没有内容"
+        case .visited: "还没有去过的地点"
+        case .favorites: "还没有收藏的地点"
+        case .wantToGo: "还没有想去的地点"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .discover: "safari.fill"
+        case .visited: "checkmark.circle.fill"
+        case .favorites: "star.fill"
+        case .wantToGo: "bookmark.fill"
+        }
     }
 }
 

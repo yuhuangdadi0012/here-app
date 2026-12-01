@@ -1,8 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { MediaStatus, Place, PlaceType, PostStatus, PostVisibility, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { publicPost } from '../posts/public-post';
+import { SafetyService } from '../safety/safety.service';
 import { CreatePlaceDto } from './dto/create-place.dto';
 import { NearbyPlacesDto } from './dto/nearby-places.dto';
+import { PlaceCollectionType } from './dto/place-collection-query.dto';
 import { PlaceTimelineDto } from './dto/place-timeline.dto';
 import { SearchPlacesDto } from './dto/search-places.dto';
 import { encodeGeohash } from './geohash';
@@ -26,16 +29,34 @@ interface AmapSearchResponse {
 
 const timelinePostInclude = {
   user: { select: { id: true, nickname: true, avatarUrl: true } },
-  place: { select: { id: true, name: true, province: true, city: true, district: true } },
+  place: {
+    select: {
+      id: true,
+      name: true,
+      province: true,
+      city: true,
+      district: true
+    }
+  },
   mediaAssets: {
     where: { status: MediaStatus.ready },
-    select: { id: true, mediaType: true, originalUrl: true, thumbnailUrl: true, hlsUrl: true, status: true }
+    select: {
+      id: true,
+      mediaType: true,
+      originalUrl: true,
+      thumbnailUrl: true,
+      hlsUrl: true,
+      status: true
+    }
   }
 } satisfies Prisma.PostInclude;
 
 @Injectable()
 export class PlacesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly safety: SafetyService
+  ) {}
 
   async search(dto: SearchPlacesDto) {
     let places = await this.findLocalPlaces(dto);
@@ -87,7 +108,10 @@ export class PlacesService {
         if (!poi.name || !Number.isFinite(latitude) || !Number.isFinite(longitude)) continue;
         const geohash = encodeGeohash(latitude, longitude);
         const existing = await this.prisma.place.findFirst({
-          where: { name: poi.name, geohash: { startsWith: geohash.slice(0, 7) } }
+          where: {
+            name: poi.name,
+            geohash: { startsWith: geohash.slice(0, 7) }
+          }
         });
         if (existing) continue;
 
@@ -176,12 +200,128 @@ export class PlacesService {
           take: 20,
           select: { id: true, name: true, type: true }
         },
-        _count: { select: { posts: true, childPlaces: true } }
+        _count: { select: {
+          posts: { where: { status: PostStatus.published, visibility: PostVisibility.public, locationVisibilityMode: 'precise' } },
+          childPlaces: true
+        } }
       }
     });
 
     if (!place) throw new NotFoundException('Place not found');
     return this.toPublicPlace(place);
+  }
+
+  async library(userId: string) {
+    const [collections, posts] = await Promise.all([
+      this.prisma.placeCollection.findMany({
+        where: { userId, type: { in: ['favorite', 'want_to_go', 'visited'] } },
+        include: { place: true },
+        orderBy: { createdAt: 'desc' }
+      }),
+      this.prisma.post.findMany({
+        where: {
+          userId,
+          placeId: { not: null },
+          status: { not: PostStatus.deleted }
+        },
+        orderBy: [{ shotAt: 'desc' }, { createdAt: 'desc' }],
+        take: 500,
+        select: { place: true, shotAt: true, createdAt: true }
+      })
+    ]);
+
+    const places = new Map<string, Place>();
+    const relationshipTypes = new Map<string, Set<string>>();
+    const postCounts = new Map<string, number>();
+    const lastVisitedAt = new Map<string, Date>();
+
+    for (const collection of collections) {
+      places.set(collection.placeId, collection.place);
+      const types = relationshipTypes.get(collection.placeId) ?? new Set<string>();
+      types.add(collection.type);
+      relationshipTypes.set(collection.placeId, types);
+      if (collection.type === 'visited') {
+        const previous = lastVisitedAt.get(collection.placeId);
+        if (!previous || collection.createdAt > previous) lastVisitedAt.set(collection.placeId, collection.createdAt);
+      }
+    }
+
+    for (const post of posts) {
+      if (!post.place) continue;
+      places.set(post.place.id, post.place);
+      postCounts.set(post.place.id, (postCounts.get(post.place.id) ?? 0) + 1);
+      const visitDate = post.shotAt ?? post.createdAt;
+      const previous = lastVisitedAt.get(post.place.id);
+      if (!previous || visitDate > previous) lastVisitedAt.set(post.place.id, visitDate);
+    }
+
+    const items = Array.from(places.values())
+      .map((place) => {
+        const types = relationshipTypes.get(place.id) ?? new Set<string>();
+        const postCount = postCounts.get(place.id) ?? 0;
+        return {
+          place: this.toPublicPlace(place),
+          states: {
+            favorite: types.has('favorite'),
+            wantToGo: types.has('want_to_go'),
+            visited: types.has('visited') || postCount > 0
+          },
+          lastVisitedAt: lastVisitedAt.get(place.id) ?? null,
+          postCount
+        };
+      })
+      .sort((left, right) => {
+        const leftDate = left.lastVisitedAt?.getTime() ?? 0;
+        const rightDate = right.lastVisitedAt?.getTime() ?? 0;
+        if (leftDate !== rightDate) return rightDate - leftDate;
+        return left.place.name.localeCompare(right.place.name, 'zh-CN');
+      });
+
+    return {
+      items,
+      counts: {
+        visited: items.filter((item) => item.states.visited).length,
+        favorites: items.filter((item) => item.states.favorite).length,
+        wantToGo: items.filter((item) => item.states.wantToGo).length
+      }
+    };
+  }
+
+  async memories(userId: string) {
+    const now = new Date();
+    const posts = await this.prisma.post.findMany({
+      where: {
+        userId,
+        placeId: { not: null },
+        shotAt: { not: null },
+        status: { not: PostStatus.deleted }
+      },
+      orderBy: [{ shotAt: 'desc' }, { createdAt: 'desc' }],
+      take: 500,
+      include: timelinePostInclude
+    });
+
+    const priorPosts = posts.filter((post) => post.shotAt && post.shotAt.getFullYear() < now.getFullYear());
+    const onThisDay = priorPosts.filter((post) => post.shotAt?.getMonth() === now.getMonth() && post.shotAt?.getDate() === now.getDate()).slice(0, 20);
+    const thisMonth = priorPosts.filter((post) => post.shotAt?.getMonth() === now.getMonth() && post.shotAt?.getDate() !== now.getDate()).slice(0, 40);
+    const yearGroups = new Map<number, typeof posts>();
+    for (const post of posts) {
+      if (!post.shotAt) continue;
+      const yearPosts = yearGroups.get(post.shotAt.getFullYear()) ?? [];
+      yearPosts.push(post);
+      yearGroups.set(post.shotAt.getFullYear(), yearPosts);
+    }
+    const years = Array.from(yearGroups.entries())
+      .map(([year, yearPosts]) => ({
+        year,
+        postCount: yearPosts.length,
+        placeCount: new Set(yearPosts.map((post) => post.placeId).filter(Boolean)).size,
+        cities: Array.from(new Set(yearPosts.map((post) => post.place?.city).filter((city): city is string => Boolean(city)))).slice(0, 6),
+        coverPost: yearPosts[0] ?? null
+      }))
+      .sort((left, right) => right.year - left.year);
+
+    return { generatedAt: now, onThisDay, thisMonth, years };
   }
 
   async timeline(id: string, dto: PlaceTimelineDto, viewerId?: string) {
@@ -192,14 +332,17 @@ export class PlacesService {
     if (!place) throw new NotFoundException('Place not found');
 
     const dateWhere = this.timelineDateWhere(dto);
-    const visibleWhere = this.visiblePostWhere(viewerId);
+    const blockedIds = viewerId ? await this.safety.blockedIds(viewerId) : [];
+    const visibleWhere: Prisma.PostWhereInput = {
+      AND: [this.visiblePostWhere(viewerId), blockedIds.length ? { userId: { notIn: blockedIds } } : {}]
+    };
     const baseWhere: Prisma.PostWhereInput = {
       placeId: id,
       status: PostStatus.published,
       ...dateWhere,
-      AND: [visibleWhere]
+      AND: [visibleWhere, { OR: [{ locationVisibilityMode: 'precise' }, ...(viewerId ? [{ userId: viewerId }] : [])] }]
     };
-    const [latest, hot, mine, publicHistory, buckets, collected, publishedCount] = await Promise.all([
+    const [latest, hot, mine, publicHistory, buckets, relationshipRows, lockedCount, favoriteCount] = await Promise.all([
       this.prisma.post.findMany({
         where: baseWhere,
         orderBy: [{ shotAt: 'desc' }, { publishedAt: 'desc' }],
@@ -212,53 +355,97 @@ export class PlacesService {
         take: 30,
         include: timelinePostInclude
       }),
-      viewerId ? this.prisma.post.findMany({
-        where: { placeId: id, userId: viewerId, status: { not: PostStatus.deleted }, ...dateWhere },
-        orderBy: [{ shotAt: 'desc' }, { createdAt: 'desc' }],
-        take: 30,
-        include: timelinePostInclude
-      }) : Promise.resolve([]),
+      viewerId
+        ? this.prisma.post.findMany({
+            where: {
+              placeId: id,
+              userId: viewerId,
+              status: { not: PostStatus.deleted },
+              ...dateWhere
+            },
+            orderBy: [{ shotAt: 'desc' }, { createdAt: 'desc' }],
+            take: 30,
+            include: timelinePostInclude
+          })
+        : Promise.resolve([]),
       this.prisma.post.findMany({
-        where: { placeId: id, status: PostStatus.published, visibility: PostVisibility.public },
+        where: {
+          placeId: id,
+          status: PostStatus.published,
+          visibility: PostVisibility.public,
+          locationVisibilityMode: 'precise',
+          userId: blockedIds.length ? { notIn: blockedIds } : undefined
+        },
         orderBy: [{ shotAt: 'asc' }, { publishedAt: 'asc' }],
         take: 60,
         include: timelinePostInclude
       }),
-      this.timelineBuckets(id, visibleWhere),
-      viewerId ? this.prisma.placeCollection.findUnique({
-        where: { userId_placeId_type: { userId: viewerId, placeId: id, type: 'favorite' } },
-        select: { id: true }
-      }) : Promise.resolve(null),
-      this.prisma.post.count({ where: { placeId: id, status: PostStatus.published } })
+      this.timelineBuckets(id, {
+        AND: [visibleWhere, { OR: [{ locationVisibilityMode: 'precise' }, ...(viewerId ? [{ userId: viewerId }] : [])] }]
+      }),
+      viewerId
+        ? this.prisma.placeCollection.findMany({
+            where: {
+              userId: viewerId,
+              placeId: id,
+              type: { in: ['favorite', 'want_to_go', 'visited'] }
+            },
+            select: { type: true }
+          })
+        : Promise.resolve([]),
+      this.prisma.post.count({
+        where: {
+          placeId: id, status: PostStatus.published, visibility: PostVisibility.answer_required,
+          locationVisibilityMode: 'precise', userId: blockedIds.length ? { notIn: blockedIds } : undefined,
+          NOT: this.visiblePostWhere(viewerId)
+        }
+      }),
+      this.prisma.placeCollection.count({
+        where: { placeId: id, type: 'favorite' }
+      })
     ]);
+
+    const relationshipTypes = new Set(relationshipRows.map((row) => row.type));
+    const relationships = {
+      favorite: relationshipTypes.has('favorite'),
+      wantToGo: relationshipTypes.has('want_to_go'),
+      visited: relationshipTypes.has('visited') || mine.length > 0,
+      visitedManually: relationshipTypes.has('visited')
+    };
 
     return {
       place: this.toPublicPlace(place),
       stats: {
         postCount: buckets.all,
-        collectionCount: place._count.collections,
-        hiddenCount: Math.max(0, publishedCount - buckets.all)
+        collectionCount: favoriteCount,
+        hiddenCount: lockedCount
       },
-      collected: Boolean(collected),
+      collected: relationships.favorite,
+      relationships,
       buckets,
-      latest,
-      hot,
-      mine,
-      publicHistory
+      latest: latest.map((post) => publicPost(post, viewerId)),
+      hot: hot.map((post) => publicPost(post, viewerId)),
+      mine: mine.map((post) => publicPost(post, viewerId)),
+      publicHistory: publicHistory.map((post) => publicPost(post, viewerId))
     };
   }
 
-  async toggleCollection(userId: string, placeId: string) {
-    const place = await this.prisma.place.findUnique({ where: { id: placeId }, select: { id: true } });
+  async toggleCollection(userId: string, placeId: string, type: PlaceCollectionType = 'favorite') {
+    const place = await this.prisma.place.findUnique({
+      where: { id: placeId },
+      select: { id: true }
+    });
     if (!place) throw new NotFoundException('Place not found');
-    const where = { userId_placeId_type: { userId, placeId, type: 'favorite' } };
+    const where = { userId_placeId_type: { userId, placeId, type } };
     const existing = await this.prisma.placeCollection.findUnique({ where });
     if (existing) {
       await this.prisma.placeCollection.delete({ where: { id: existing.id } });
-      return { collected: false };
+      return { type, active: false, collected: false };
     }
-    await this.prisma.placeCollection.create({ data: { userId, placeId, type: 'favorite' } });
-    return { collected: true };
+    await this.prisma.placeCollection.create({
+      data: { userId, placeId, type }
+    });
+    return { type, active: true, collected: true };
   }
 
   async createCustom(userId: string, dto: CreatePlaceDto) {
@@ -317,9 +504,20 @@ export class PlacesService {
       }
     }
     if (dto.range === 'all') return {};
-    if (dto.range === 'today') return { shotAt: { gte: new Date(now.getFullYear(), now.getMonth(), now.getDate()) } };
-    if (dto.range === 'week') return { shotAt: { gte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000) } };
-    if (dto.range === 'month') return { shotAt: { gte: new Date(now.getFullYear(), now.getMonth(), 1) } };
+    if (dto.range === 'today')
+      return {
+        shotAt: {
+          gte: new Date(now.getFullYear(), now.getMonth(), now.getDate())
+        }
+      };
+    if (dto.range === 'week')
+      return {
+        shotAt: { gte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000) }
+      };
+    if (dto.range === 'month')
+      return {
+        shotAt: { gte: new Date(now.getFullYear(), now.getMonth(), 1) }
+      };
     return { shotAt: { gte: new Date(now.getFullYear(), 0, 1) } };
   }
 
@@ -329,8 +527,14 @@ export class PlacesService {
       OR: [
         { visibility: PostVisibility.public },
         { userId: viewerId },
-        { visibility: PostVisibility.friends, user: { followers: { some: { followerId: viewerId } } } },
-        { visibility: PostVisibility.selected_friends, allowedViewers: { some: { userId: viewerId } } }
+        {
+          visibility: PostVisibility.friends,
+          user: { followers: { some: { followerId: viewerId } } }
+        },
+        {
+          visibility: PostVisibility.selected_friends,
+          allowedViewers: { some: { userId: viewerId } }
+        }
       ]
     };
   }
@@ -344,13 +548,48 @@ export class PlacesService {
       year: new Date(now.getFullYear(), 0, 1)
     };
     const [today, week, month, year, all, years] = await Promise.all([
-      this.prisma.post.count({ where: { placeId, status: PostStatus.published, shotAt: { gte: starts.today }, AND: [visibleWhere] } }),
-      this.prisma.post.count({ where: { placeId, status: PostStatus.published, shotAt: { gte: starts.week }, AND: [visibleWhere] } }),
-      this.prisma.post.count({ where: { placeId, status: PostStatus.published, shotAt: { gte: starts.month }, AND: [visibleWhere] } }),
-      this.prisma.post.count({ where: { placeId, status: PostStatus.published, shotAt: { gte: starts.year }, AND: [visibleWhere] } }),
-      this.prisma.post.count({ where: { placeId, status: PostStatus.published, AND: [visibleWhere] } }),
+      this.prisma.post.count({
+        where: {
+          placeId,
+          status: PostStatus.published,
+          shotAt: { gte: starts.today },
+          AND: [visibleWhere]
+        }
+      }),
+      this.prisma.post.count({
+        where: {
+          placeId,
+          status: PostStatus.published,
+          shotAt: { gte: starts.week },
+          AND: [visibleWhere]
+        }
+      }),
+      this.prisma.post.count({
+        where: {
+          placeId,
+          status: PostStatus.published,
+          shotAt: { gte: starts.month },
+          AND: [visibleWhere]
+        }
+      }),
+      this.prisma.post.count({
+        where: {
+          placeId,
+          status: PostStatus.published,
+          shotAt: { gte: starts.year },
+          AND: [visibleWhere]
+        }
+      }),
+      this.prisma.post.count({
+        where: { placeId, status: PostStatus.published, AND: [visibleWhere] }
+      }),
       this.prisma.post.findMany({
-        where: { placeId, status: PostStatus.published, shotAt: { not: null }, AND: [visibleWhere] },
+        where: {
+          placeId,
+          status: PostStatus.published,
+          shotAt: { not: null },
+          AND: [visibleWhere]
+        },
         select: { shotAt: true },
         take: 500
       })

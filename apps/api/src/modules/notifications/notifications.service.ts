@@ -29,6 +29,9 @@ export class NotificationsService {
           select: {
             id: true,
             type: true,
+            userId: true,
+            status: true,
+            visibility: true,
             description: true,
             mediaAssets: {
               where: { status: 'ready' },
@@ -39,7 +42,15 @@ export class NotificationsService {
         }
       }
     });
-    return { items, unreadCount: items.filter(({ isRead }) => !isRead).length };
+    return {
+      items: items.map((item) => ({
+        ...item,
+        post: item.post && item.post.status !== 'deleted' &&
+          (item.post.userId === userId || (item.post.status === 'published' && item.post.visibility === 'public'))
+          ? item.post : null
+      })),
+      unreadCount: items.filter(({ isRead }) => !isRead).length
+    };
   }
 
   async markAllRead(userId: string) {

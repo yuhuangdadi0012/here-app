@@ -7,6 +7,7 @@ import { SafetyService } from '../safety/safety.service';
 import { SendMessageDto } from './dto/send-message.dto';
 import { MediaStorageService } from '../media/media-storage.service';
 import { BadRequestException } from '@nestjs/common';
+import { publicPost } from '../posts/public-post';
 
 const messageInclude = {
   sender: { select: { id: true, nickname: true, avatarUrl: true } },
@@ -21,6 +22,18 @@ const messageInclude = {
     }
   }
 } as const;
+
+function safeMessage<T extends { post: Parameters<typeof publicPost>[0] & {
+  status: PostStatus; visibility: PostVisibility;
+} | null }>(message: T) {
+  const post = message.post;
+  return {
+    ...message,
+    post: post?.status === PostStatus.published && post.visibility === PostVisibility.public
+      ? publicPost(post)
+      : null
+  };
+}
 
 @Injectable()
 export class MessagesService {
@@ -55,7 +68,7 @@ export class MessagesService {
       participants: membership.conversation.members
         .filter(({ userId: memberId }) => memberId !== userId)
         .map(({ user }) => user),
-      lastMessage: membership.conversation.messages[0] ?? null,
+      lastMessage: membership.conversation.messages[0] ? safeMessage(membership.conversation.messages[0]) : null,
       unreadCount: await this.prisma.message.count({
         where: {
           conversationId: membership.conversationId,
@@ -107,7 +120,7 @@ export class MessagesService {
       where: { conversationId_userId: { conversationId, userId } },
       data: { lastReadAt: new Date() }
     });
-    return { items };
+    return { items: items.map(safeMessage) };
   }
 
   async send(userId: string, conversationId: string, dto: SendMessageDto) {
@@ -158,8 +171,8 @@ export class MessagesService {
       title: '收到新消息',
       body: dto.text?.trim() || '分享了一段地点回忆'
     })));
-    this.realtime.broadcast(recipients, { type: 'message', conversationId, message });
-    return message;
+    this.realtime.broadcast(recipients, { type: 'message', conversationId });
+    return safeMessage(message);
   }
 
   async sendVoice(userId: string, conversationId: string, file?: Express.Multer.File, durationMs = 0) {

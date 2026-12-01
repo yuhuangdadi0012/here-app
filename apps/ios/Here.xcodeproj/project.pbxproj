@@ -155,6 +155,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = A39FDAECD25143BC21FA3D63 /* Build configuration list for PBXNativeTarget "Here" */;
 			buildPhases = (
+				D6B47AD71CE04AC8B129AFC9 /* Validate Here API URL */,
 				3480179C877E3D2C2F697235 /* Sources */,
 			);
 			buildRules = (
@@ -201,6 +202,19 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		D6B47AD71CE04AC8B129AFC9 /* Validate Here API URL */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			name = "Validate Here API URL";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/scripts/check-api-base-url.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		3480179C877E3D2C2F697235 /* Sources */ = {
@@ -252,7 +266,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Here;
-				INFOPLIST_KEY_HereAPIBaseURL = "http://127.0.0.1:3001/api";
+				INFOPLIST_KEY_HereAPIBaseURL = "$(HERE_API_BASE_URL)";
 				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Here 需要访问相机来记录现场回忆。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Here 需要位置权限来展示附近内容、地点回忆和人生地图。";

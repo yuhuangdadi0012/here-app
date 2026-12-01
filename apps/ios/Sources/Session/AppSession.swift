@@ -29,6 +29,7 @@ final class AppSession: ObservableObject {
     @Published private(set) var user: UserProfile?
     @Published private(set) var accessToken: String?
     @Published private(set) var isBusy = false
+    let recommendationSessionId = UUID()
 
     private let tokenAccount = "access-token"
     private let profileKey = "here.session.profile"

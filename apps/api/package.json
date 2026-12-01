@@ -10,7 +10,9 @@
     "start": "node dist/main.js",
     "start:dev": "nest start --watch",
     "lint": "tsc --noEmit",
-    "smoke": "node scripts/smoke-api.mjs"
+    "smoke": "node scripts/smoke-api.mjs",
+    "test:recommendation": "node scripts/recommendation-smoke.mjs",
+    "benchmark:recommendation": "node scripts/recommendation-benchmark.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1072.0",
@@ -24,7 +26,7 @@
     "bullmq": "^5.79.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
-    "prisma": "6.19.3",
+    "ioredis": "^5.10.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "ws": "^8.21.0"
@@ -37,6 +39,7 @@
     "@types/multer": "^2.0.0",
     "@types/node": "^24.0.4",
     "@types/ws": "^8.18.1",
+    "prisma": "6.19.3",
     "ts-node": "^10.9.2"
   }
 }

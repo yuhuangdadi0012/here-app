@@ -113,7 +113,25 @@ enum NotificationType {
 
 enum FeedEventType {
   impression
+  video_start
+  play
+  pause
+  resume
+  seek
+  exit
+  replay
   view_complete
+  watch_progress
+  rapid_skip
+  skip
+  not_interested
+  hide
+  block_creator
+  report
+  favorite
+  follow
+  creator_profile_visit
+  location_click
   open_map
   share
   like
@@ -135,88 +153,94 @@ enum PlaceType {
 }
 
 model User {
-  id                      String               @id @default(uuid()) @db.Uuid
-  hereId                  String?              @unique @map("here_id")
-  phone                   String?              @unique
-  email                   String?              @unique
-  passwordHash            String?              @map("password_hash")
-  nickname                String
-  avatarUrl               String?              @map("avatar_url")
-  bio                     String?
-  gender                  String?
-  birthday                DateTime?
-  interests               String[]             @default([])
-  country                 String?
-  city                    String?
-  defaultPrivacy          UserDefaultPrivacy   @default(private) @map("default_privacy")
-  allowNearbyDiscovery    Boolean              @default(true) @map("allow_nearby_discovery")
-  preciseLocationWarning  Boolean              @default(true) @map("precise_location_warning")
-  messagePrivacy          MessagePrivacy       @default(following) @map("message_privacy")
-  memoryReminders         Boolean              @default(true) @map("memory_reminders")
-  status                  UserStatus           @default(active)
-  createdAt               DateTime             @default(now()) @map("created_at")
-  updatedAt               DateTime             @updatedAt @map("updated_at")
-  posts                   Post[]
-  mediaAssets             MediaAsset[]
-  followers               Follow[]             @relation("user_followers")
-  following               Follow[]             @relation("user_following")
-  createdPlaces           Place[]              @relation("place_creator")
-  postLikes               PostLike[]
-  comments                Comment[]
-  commentLikes            CommentLike[]
-  conversationMemberships ConversationMember[]
-  sentMessages            Message[]            @relation("message_sender")
-  blocksInitiated         Block[]              @relation("blocker")
-  blocksReceived          Block[]              @relation("blocked")
-  reports                 Report[]
-  receivedNotifications   Notification[]       @relation("notification_recipient")
-  actedNotifications      Notification[]       @relation("notification_actor")
-  feedEvents              FeedEvent[]
-  postAccessGrants        PostAccessGrant[]
-  allowedPosts            PostAllowedViewer[]
-  placeCollections        PlaceCollection[]
+  id                        String                     @id @default(uuid()) @db.Uuid
+  hereId                    String?                    @unique @map("here_id")
+  phone                     String?                    @unique
+  email                     String?                    @unique
+  passwordHash              String?                    @map("password_hash")
+  nickname                  String
+  avatarUrl                 String?                    @map("avatar_url")
+  bio                       String?
+  gender                    String?
+  birthday                  DateTime?
+  interests                 String[]                   @default([])
+  country                   String?
+  city                      String?
+  defaultPrivacy            UserDefaultPrivacy         @default(private) @map("default_privacy")
+  allowNearbyDiscovery      Boolean                    @default(true) @map("allow_nearby_discovery")
+  preciseLocationWarning    Boolean                    @default(true) @map("precise_location_warning")
+  messagePrivacy            MessagePrivacy             @default(following) @map("message_privacy")
+  memoryReminders           Boolean                    @default(true) @map("memory_reminders")
+  status                    UserStatus                 @default(active)
+  createdAt                 DateTime                   @default(now()) @map("created_at")
+  updatedAt                 DateTime                   @updatedAt @map("updated_at")
+  posts                     Post[]
+  mediaAssets               MediaAsset[]
+  followers                 Follow[]                   @relation("user_followers")
+  following                 Follow[]                   @relation("user_following")
+  createdPlaces             Place[]                    @relation("place_creator")
+  postLikes                 PostLike[]
+  comments                  Comment[]
+  commentLikes              CommentLike[]
+  conversationMemberships   ConversationMember[]
+  sentMessages              Message[]                  @relation("message_sender")
+  blocksInitiated           Block[]                    @relation("blocker")
+  blocksReceived            Block[]                    @relation("blocked")
+  reports                   Report[]
+  receivedNotifications     Notification[]             @relation("notification_recipient")
+  actedNotifications        Notification[]             @relation("notification_actor")
+  feedEvents                FeedEvent[]
+  recommendationSessions    RecommendationSession[]
+  recommendationImpressions RecommendationImpression[]
+  recommendationProfile     RecommendationProfile?
+  postAccessGrants          PostAccessGrant[]
+  allowedPosts              PostAllowedViewer[]
+  placeCollections          PlaceCollection[]
 
   @@map("users")
 }
 
 model Post {
-  id                  String              @id @default(uuid()) @db.Uuid
-  userId              String              @map("user_id") @db.Uuid
-  type                PostType
-  contentType         PostContentType      @default(daily) @map("content_type")
-  title               String?
-  description         String?
-  visibility          PostVisibility
-  locationVisibilityMode LocationVisibilityMode @default(precise) @map("location_visibility_mode")
-  placeId             String?             @map("place_id") @db.Uuid
-  latitude            Decimal?            @db.Decimal(10, 7)
-  longitude           Decimal?            @db.Decimal(10, 7)
-  geohash             String?
-  isSensitiveLocation Boolean             @default(false) @map("is_sensitive_location")
-  locationPrecision   Int                 @default(7) @map("location_precision")
-  accessQuestion      String?             @map("access_question")
-  accessAnswerHash    String?             @map("access_answer_hash")
-  shotAt              DateTime?           @map("shot_at")
-  publishedAt         DateTime?           @map("published_at")
-  status              PostStatus          @default(draft)
-  likeCount           Int                 @default(0) @map("like_count")
-  commentCount        Int                 @default(0) @map("comment_count")
-  shareCount          Int                 @default(0) @map("share_count")
-  viewCount           Int                 @default(0) @map("view_count")
-  deletedAt           DateTime?           @map("deleted_at")
-  createdAt           DateTime            @default(now()) @map("created_at")
-  updatedAt           DateTime            @updatedAt @map("updated_at")
-  user                User                @relation(fields: [userId], references: [id])
-  place               Place?              @relation(fields: [placeId], references: [id])
-  mediaAssets         MediaAsset[]
-  likes               PostLike[]
-  comments            Comment[]
-  sharedMessages      Message[]
-  notifications       Notification[]
-  feedEvents          FeedEvent[]
-  accessGrants        PostAccessGrant[]
-  allowedViewers      PostAllowedViewer[]
+  id                        String                     @id @default(uuid()) @db.Uuid
+  userId                    String                     @map("user_id") @db.Uuid
+  publishRequestId          String?                    @map("publish_request_id") @db.Uuid
+  type                      PostType
+  contentType               PostContentType            @default(daily) @map("content_type")
+  title                     String?
+  description               String?
+  visibility                PostVisibility
+  locationVisibilityMode    LocationVisibilityMode     @default(precise) @map("location_visibility_mode")
+  placeId                   String?                    @map("place_id") @db.Uuid
+  latitude                  Decimal?                   @db.Decimal(10, 7)
+  longitude                 Decimal?                   @db.Decimal(10, 7)
+  geohash                   String?
+  isSensitiveLocation       Boolean                    @default(false) @map("is_sensitive_location")
+  locationPrecision         Int                        @default(7) @map("location_precision")
+  accessQuestion            String?                    @map("access_question")
+  accessAnswerHash          String?                    @map("access_answer_hash")
+  shotAt                    DateTime?                  @map("shot_at")
+  publishedAt               DateTime?                  @map("published_at")
+  status                    PostStatus                 @default(draft)
+  likeCount                 Int                        @default(0) @map("like_count")
+  commentCount              Int                        @default(0) @map("comment_count")
+  shareCount                Int                        @default(0) @map("share_count")
+  viewCount                 Int                        @default(0) @map("view_count")
+  deletedAt                 DateTime?                  @map("deleted_at")
+  createdAt                 DateTime                   @default(now()) @map("created_at")
+  updatedAt                 DateTime                   @updatedAt @map("updated_at")
+  user                      User                       @relation(fields: [userId], references: [id])
+  place                     Place?                     @relation(fields: [placeId], references: [id])
+  mediaAssets               MediaAsset[]
+  likes                     PostLike[]
+  comments                  Comment[]
+  sharedMessages            Message[]
+  notifications             Notification[]
+  feedEvents                FeedEvent[]
+  recommendationImpressions RecommendationImpression[]
+  accessGrants              PostAccessGrant[]
+  allowedViewers            PostAllowedViewer[]
 
+  @@unique([userId, publishRequestId])
   @@index([userId])
   @@index([placeId])
   @@index([status, visibility])
@@ -480,17 +504,87 @@ model Notification {
 }
 
 model FeedEvent {
-  id         String        @id @default(uuid()) @db.Uuid
-  userId     String        @map("user_id") @db.Uuid
-  postId     String        @map("post_id") @db.Uuid
-  eventType  FeedEventType @map("event_type")
-  durationMs Int?          @map("duration_ms")
-  metadata   Json?
-  createdAt  DateTime      @default(now()) @map("created_at")
-  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
-  post       Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  id               String                 @id @default(uuid()) @db.Uuid
+  userId           String                 @map("user_id") @db.Uuid
+  postId           String                 @map("post_id") @db.Uuid
+  sessionId        String?                @map("session_id") @db.Uuid
+  recommendationId String?                @map("recommendation_id") @db.Uuid
+  feedPosition     Int?                   @map("feed_position")
+  eventType        FeedEventType          @map("event_type")
+  durationMs       Int?                   @map("duration_ms")
+  watchTimeMs      Int?                   @map("watch_time_ms")
+  mediaDurationMs  Int?                   @map("media_duration_ms")
+  watchRatio       Float?                 @map("watch_ratio")
+  algorithmVersion String?                @map("algorithm_version")
+  metadata         Json?
+  createdAt        DateTime               @default(now()) @map("created_at")
+  user             User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post             Post                   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  session          RecommendationSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
 
   @@index([userId, createdAt])
+  @@index([userId, eventType, createdAt])
   @@index([postId, eventType, createdAt])
+  @@index([sessionId, createdAt])
+  @@index([recommendationId])
   @@map("feed_events")
+}
+
+model RecommendationSession {
+  id                String                     @id @default(uuid()) @db.Uuid
+  userId            String                     @map("user_id") @db.Uuid
+  algorithmVersion  String                     @map("algorithm_version")
+  experimentVariant String                     @map("experiment_variant")
+  startedAt         DateTime                   @default(now()) @map("started_at")
+  lastActivityAt    DateTime                   @default(now()) @map("last_activity_at")
+  endedAt           DateTime?                  @map("ended_at")
+  user              User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  events            FeedEvent[]
+  impressions       RecommendationImpression[]
+
+  @@index([userId, startedAt])
+  @@map("recommendation_sessions")
+}
+
+model RecommendationImpression {
+  id                String                @id @default(uuid()) @db.Uuid
+  recommendationId  String                @map("recommendation_id") @db.Uuid
+  sessionId         String                @map("session_id") @db.Uuid
+  userId            String                @map("user_id") @db.Uuid
+  postId            String                @map("post_id") @db.Uuid
+  position          Int
+  recallSources     String[]              @default([]) @map("recall_sources")
+  primaryReason     String                @map("primary_reason")
+  score             Float
+  scoreBreakdown    Json                  @map("score_breakdown")
+  algorithmVersion  String                @map("algorithm_version")
+  experimentVariant String                @map("experiment_variant")
+  isExploration     Boolean               @default(false) @map("is_exploration")
+  createdAt         DateTime              @default(now()) @map("created_at")
+  session           RecommendationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  user              User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post              Post                  @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([recommendationId, postId])
+  @@index([userId, createdAt])
+  @@index([sessionId, position])
+  @@index([postId, createdAt])
+  @@map("recommendation_impressions")
+}
+
+model RecommendationProfile {
+  id                 String   @id @default(uuid()) @db.Uuid
+  userId             String   @unique @map("user_id") @db.Uuid
+  shortTerm          Json     @map("short_term")
+  mediumTerm         Json     @map("medium_term")
+  longTerm           Json     @map("long_term")
+  negativeSignals    Json     @map("negative_signals")
+  creatorAffinities  Json     @map("creator_affinities")
+  locationAffinities Json     @map("location_affinities")
+  averageWatchRatio  Float    @default(0) @map("average_watch_ratio")
+  eventCount         Int      @default(0) @map("event_count")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("recommendation_profiles")
 }

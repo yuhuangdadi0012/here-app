@@ -14,10 +14,10 @@ async function bootstrap() {
     .map((origin) => origin.trim())
     .filter(Boolean);
   app.enableCors({ origin: allowedOrigins });
-  app.useStaticAssets(
-    process.env.UPLOAD_DIR ?? resolve(__dirname, '../../../uploads'),
-    { prefix: '/uploads/' }
-  );
+  const uploadRoot = process.env.UPLOAD_DIR ?? resolve(__dirname, '../../../uploads');
+  for (const folder of ['avatars', 'messages']) {
+    app.useStaticAssets(resolve(uploadRoot, folder), { prefix: `/uploads/${folder}/` });
+  }
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

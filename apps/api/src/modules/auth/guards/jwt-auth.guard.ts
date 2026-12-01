@@ -26,6 +26,7 @@ export class JwtAuthGuard implements CanActivate {
     let payload: { sub: string };
     try {
       payload = await this.jwtService.verifyAsync<{ sub: string }>(token);
+      if (typeof payload.sub !== 'string') throw new Error('Missing token subject');
     } catch {
       throw new UnauthorizedException('Invalid or expired token');
     }

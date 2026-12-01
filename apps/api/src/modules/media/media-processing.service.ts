@@ -17,6 +17,7 @@ export class MediaProcessingService implements OnModuleDestroy {
   private readonly logger = new Logger(MediaProcessingService.name);
   private readonly queue?: Queue<MediaJob>;
   private readonly worker?: Worker<MediaJob>;
+  private readonly localJobs = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -24,7 +25,9 @@ export class MediaProcessingService implements OnModuleDestroy {
   ) {
     const connection = this.redisConnection();
     if (connection) {
-      this.queue = new Queue<MediaJob>('here-media', { connection });
+      this.queue = new Queue<MediaJob>('here-media', {
+        connection: { ...connection, enableOfflineQueue: false, maxRetriesPerRequest: 1 }
+      });
       this.worker = new Worker<MediaJob>('here-media', (job) => this.process(job.data), {
         connection,
         concurrency: 1
@@ -35,9 +38,16 @@ export class MediaProcessingService implements OnModuleDestroy {
 
   async enqueue(job: MediaJob) {
     if (this.queue) {
-      await this.queue.add('transcode', job, { attempts: 3, backoff: { type: 'exponential', delay: 2000 } });
-    } else {
-      setImmediate(() => this.process(job).catch((error) => this.logger.error('Local media job failed', error)));
+      await this.queue.add('transcode', job, {
+        jobId: job.assetId,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 2000 }
+      });
+    } else if (!this.localJobs.has(job.assetId)) {
+      this.localJobs.add(job.assetId);
+      setImmediate(() => this.process(job)
+        .catch((error) => this.logger.error('Local media job failed', error))
+        .finally(() => this.localJobs.delete(job.assetId)));
     }
   }
 
@@ -90,10 +100,10 @@ export class MediaProcessingService implements OnModuleDestroy {
   private async resolveInput(originalUrl: string, workDirectory: string) {
     const local = this.storage.localPathFor(originalUrl);
     if (local) return local;
-    const response = await fetch(originalUrl);
-    if (!response.ok) throw new Error(`Unable to download media: ${response.status}`);
+    const object = await this.storage.readObject(originalUrl);
+    if (!object.Body) throw new Error('Stored media is empty');
     const input = join(workDirectory, 'input.mp4');
-    await writeFile(input, Buffer.from(await response.arrayBuffer()));
+    await writeFile(input, await object.Body.transformToByteArray());
     return input;
   }
 

@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { MediaLinksInterceptor } from './media/media-links.interceptor';
 import { ConfigModule } from '@nestjs/config';
 import { AuthModule } from './auth/auth.module';
 import { HealthController } from './health/health.controller';
@@ -28,6 +30,7 @@ import { UsersModule } from './users/users.module';
     NotificationsModule,
     SafetyModule
   ],
-  controllers: [HealthController]
+  controllers: [HealthController],
+  providers: [{ provide: APP_INTERCEPTOR, useClass: MediaLinksInterceptor }]
 })
 export class AppModule {}
